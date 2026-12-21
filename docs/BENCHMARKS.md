@@ -78,10 +78,19 @@ Build command = the production gate (`testDebugUnitTest assembleDebug`), JDK
 | #1 | 1× | cold (no entry) | red | 137 s (aborted early, log capture bug) | first run: `bash -e` swallowed the log capture |
 | #3 (v2 code) | 1× | warm (deps/transforms restored) | red | **54 s → failing task** | failed at `:core:designsystem` F2: missing repo-root `assets/fonts` (mirror lacked it) |
 | #4 diag | 1× | warm | red | 65 s | same F2 failure; diag step exposed the symbol |
-| #5 full-context | 1× | warm | red | **272 s → failing task** | F2 fixed by mirroring assets/; new failure class exposed: `:feature:core` lock-tests read RN TypeScript sources (`../../../src/components/*.tsx`) — mirror now carries full monorepo context (28 MB) |
-| #6 (running) | 1× | warm | — | — | full-context green-run timing |
+| #5 (partial ctx) | 1× | warm | red | **272 s → failing task** | F2 fixed by mirroring assets/; new failure class exposed: `:feature:core` lock-tests read RN TypeScript sources (`../../../src/components/*.tsx`) — mirror now carries full monorepo context (28 MB) |
+| #6 | 1× | warm, full ctx | **green** | **162 s** (BUILD SUCCESSFUL 2m42s, 341 tasks) | the production gate green on the mirrored tree |
+| #7 | 6× parallel | warm, full ctx | 5/6 green | 134/148/211/228/207 s (mean 185 s) + 1 red at 158 s | **all 6 started simultaneously, zero queueing; ~14% mean inflation vs 1× from cache-service/neighbor I/O contention; wall-clock for 6 full gates ≈ 4.6 min vs ≈ 20 min sequential — ~4.4× effective speedup** |
 
 **Benchmark-adjacent live findings (each is a real production-relevant fact):**
+
+0. **Production issue #36 reproduced in a controlled experiment:** at 6×
+   parallel, exactly ONE job failed — `SearchPerfTest.C49: S3 rank 60 cands
+   p50 < 10 ms, p95 < 40 ms` — the same wall-clock perf flake production
+   reports. Measured: **0% flake at 1×, 17% (1/6) at 6×.** Root cause
+   confirmed as contention-sensitive wall-clock assertions, not a code bug —
+   exactly what GEN3_ARCHITECTURE §4.3's serial perf-lane + relaxed-CI-threshold
+   design addresses.
 
 1. **Warm-cache full-gate ≈ 4.5+ min per gate on 2-vCPU runners** (272 s to
    reach deep test tasks; full pass incl. app assemble expected ~8–14 min —

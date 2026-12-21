@@ -18,6 +18,13 @@
     "PlaybackService",
     "MediaSessionService"
   ],
-  "scan_roots": ["native/app/src/main"],
-  "allow_paths": []
+  "scan_roots": [
+    "native/app/src/main",
+    "native/feature/core",
+    "native/feature/ai"
+  ],
+  "allow_paths": [
+    "native/feature/core/src/test/",
+    "native/feature/ai/src/test/"
+  ]
 }

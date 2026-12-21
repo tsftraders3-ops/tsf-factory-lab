@@ -1,0 +1,18 @@
+2026-12-21T04:40:02.6798039Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=0 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:42:31.0570167Z GRADLE_BENCH label=gradle-warm-6x idx=0 rc=0 elapsed_s=148
+2026-12-21T04:42:31.0590945Z BUILD SUCCESSFUL in 2m 27s
+2026-12-21T04:40:00.5945995Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=5 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:43:27.2129880Z GRADLE_BENCH label=gradle-warm-6x idx=5 rc=0 elapsed_s=207
+2026-12-21T04:43:27.2155765Z BUILD SUCCESSFUL in 3m 26s
+2026-12-21T04:39:58.6225710Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=2 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:42:36.3897568Z GRADLE_BENCH label=gradle-warm-6x idx=2 rc=1 elapsed_s=158
+2026-12-21T04:42:36.3986240Z 224 actionable tasks: 224 executed
+2026-12-21T04:40:03.2210374Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=4 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:42:17.1734429Z GRADLE_BENCH label=gradle-warm-6x idx=4 rc=0 elapsed_s=134
+2026-12-21T04:42:17.1760505Z BUILD SUCCESSFUL in 2m 13s
+2026-12-21T04:39:58.2081057Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=3 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:43:46.1670065Z GRADLE_BENCH label=gradle-warm-6x idx=3 rc=0 elapsed_s=228
+2026-12-21T04:43:46.1699674Z BUILD SUCCESSFUL in 3m 47s
+2026-12-21T04:40:00.3838285Z [36;1mecho "GRADLE_BENCH label=${LABEL} idx=1 rc=${RC} elapsed_s=$((T1-T0))"[0m
+2026-12-21T04:43:31.5751576Z GRADLE_BENCH label=gradle-warm-6x idx=1 rc=0 elapsed_s=211
+2026-12-21T04:43:31.5777506Z BUILD SUCCESSFUL in 3m 30s

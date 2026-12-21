@@ -133,22 +133,28 @@ class SelfTest(unittest.TestCase):
             self.assertIn("FORBIDDEN_SYMBOL:DemoCatalog", vs[0]["rule"])
 
     def test_allow_path_bypasses(self):
-        import tempfile
+        import tempfile, os
+        # Production semantics: scan_roots and allow_paths are repo-relative.
+        # (Selftest originally passed an absolute root and mismatched the
+        # relative allow list — the failure taught us to keep both relative.)
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "app"
-            (root / "src").mkdir(parents=True)
-            (root / "src" / "A.kt").write_text("val x = DemoCatalog.tracks\n", encoding="utf-8")
-            contract = {"forbidden_symbols": ["DemoCatalog"], "forbidden_patterns": [],
-                        "allow_paths": []}
-            rel = str((root / "src" / "A.kt"))
-            # allow the file itself
-            contract["allow_paths"] = [rel]
-            vs = scan_violations(str(root), contract)
-            # allow_paths match on rel as_posix which is relative to root; the
-            # generated rel will be "src/A.kt", so allow "src/" instead.
-            contract["allow_paths"] = ["src/"]
-            vs = scan_violations(str(root), contract)
-            self.assertEqual(vs, [])
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                root = "app"
+                os.makedirs("app/src", exist_ok=True)
+                Path("app/src/A.kt").write_text(
+                    "val x = DemoCatalog.tracks\n", encoding="utf-8"
+                )
+                contract = {"forbidden_symbols": ["DemoCatalog"],
+                            "forbidden_patterns": [], "allow_paths": []}
+                vs = scan_violations(root, contract)
+                self.assertEqual(len(vs), 1)  # not allowed yet
+                contract["allow_paths"] = ["app/"]
+                vs = scan_violations(root, contract)
+                self.assertEqual(vs, [])
+            finally:
+                os.chdir(prev)
 
     def test_null_host_pattern(self):
         import tempfile
