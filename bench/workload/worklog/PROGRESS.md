@@ -1,2 +1,0 @@
-# E4c worklog
-
