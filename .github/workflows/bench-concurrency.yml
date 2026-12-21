@@ -7,9 +7,9 @@ name: bench-concurrency
 on:
   workflow_dispatch:
     inputs:
-      n:
-        description: 'number of probe jobs to start (1-12)'
-        default: '12'
+      indices:
+        description: 'JSON array of probe indices, e.g. [0,1,2]'
+        default: '[0,1,2]'
         type: string
       duration:
         description: 'per-job sleep seconds'
@@ -30,9 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        idx: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        idx: ${{ fromJSON(inputs.indices) }}
     name: probe-${{ matrix.idx }}
-    if: ${{ matrix.idx < fromJSON(inputs.n) }}
     steps:
       - name: Record probe telemetry
         run: |

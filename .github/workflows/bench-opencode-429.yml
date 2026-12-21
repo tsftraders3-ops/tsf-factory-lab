@@ -8,9 +8,9 @@ name: bench-opencode-429
 on:
   workflow_dispatch:
     inputs:
-      n:
-        description: 'number of parallel probe jobs (1-8)'
-        default: '3'
+      indices:
+        description: 'JSON array of probe indices, e.g. [0,1,2]'
+        default: '[0,1,2]'
         type: string
       model:
         description: 'OpenCode model to probe'
@@ -31,9 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        idx: [0, 1, 2, 3, 4, 5, 6, 7]
+        idx: ${{ fromJSON(inputs.indices) }}
     name: probe-${{ matrix.idx }}
-    if: ${{ matrix.idx < fromJSON(inputs.n) }}
     steps:
       - name: Install OpenCode v2 CLI
         run: |
