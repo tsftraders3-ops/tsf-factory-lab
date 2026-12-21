@@ -39,7 +39,8 @@ jobs:
           curl -fsSL https://opencode.ai/v2/install | bash
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          opencode --version
+      - name: Verify OpenCode CLI is on PATH
+        run: opencode --version
       - name: Timed 1-turn model probe
         env:
           MODEL: ${{ inputs.model }}

@@ -1,0 +1,725 @@
+{
+  "total_count": 12,
+  "jobs": [
+    {
+      "id": 156528765460,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddqFA",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765460",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765460",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:07Z",
+      "completed_at": "2026-12-21T04:11:10Z",
+      "name": "probe-4",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:09:08Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765460",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000484,
+      "runner_name": "GitHub Actions 1000000484",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765660,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddq3A",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765660",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765660",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:07Z",
+      "completed_at": "2026-12-21T04:11:11Z",
+      "name": "probe-11",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:09:08Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765660",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000490,
+      "runner_name": "GitHub Actions 1000000490",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765719,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrFw",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765719",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765719",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:14Z",
+      "completed_at": "2026-12-21T04:11:17Z",
+      "name": "probe-2",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:15Z",
+          "completed_at": "2026-12-21T04:09:15Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:15Z",
+          "completed_at": "2026-12-21T04:11:16Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:16Z",
+          "completed_at": "2026-12-21T04:11:16Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:16Z",
+          "completed_at": "2026-12-21T04:11:16Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765719",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000486,
+      "runner_name": "GitHub Actions 1000000486",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765723,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrGw",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765723",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765723",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:18Z",
+      "completed_at": "2026-12-21T04:11:23Z",
+      "name": "probe-9",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:19Z",
+          "completed_at": "2026-12-21T04:09:19Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:19Z",
+          "completed_at": "2026-12-21T04:11:20Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:20Z",
+          "completed_at": "2026-12-21T04:11:20Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:20Z",
+          "completed_at": "2026-12-21T04:11:20Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765723",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000487,
+      "runner_name": "GitHub Actions 1000000487",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765729,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrIQ",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765729",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765729",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:06Z",
+      "completed_at": "2026-12-21T04:11:09Z",
+      "name": "probe-8",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:09:07Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765729",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000493,
+      "runner_name": "GitHub Actions 1000000493",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765746,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrMg",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765746",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765746",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:07Z",
+      "completed_at": "2026-12-21T04:11:10Z",
+      "name": "probe-5",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:09:08Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765746",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000485,
+      "runner_name": "GitHub Actions 1000000485",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765748,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrNA",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765748",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765748",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:06Z",
+      "completed_at": "2026-12-21T04:11:09Z",
+      "name": "probe-10",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:09:07Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765748",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000489,
+      "runner_name": "GitHub Actions 1000000489",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765751,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrNw",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765751",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765751",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:15Z",
+      "completed_at": "2026-12-21T04:11:20Z",
+      "name": "probe-7",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:15Z",
+          "completed_at": "2026-12-21T04:09:16Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:16Z",
+          "completed_at": "2026-12-21T04:11:17Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:17Z",
+          "completed_at": "2026-12-21T04:11:17Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:17Z",
+          "completed_at": "2026-12-21T04:11:17Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765751",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000494,
+      "runner_name": "GitHub Actions 1000000494",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765771,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrSw",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765771",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765771",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:06Z",
+      "completed_at": "2026-12-21T04:11:10Z",
+      "name": "probe-3",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:09:07Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:07Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:07Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765771",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000488,
+      "runner_name": "GitHub Actions 1000000488",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765802,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrag",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765802",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765802",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:08Z",
+      "completed_at": "2026-12-21T04:11:11Z",
+      "name": "probe-0",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:09Z",
+          "completed_at": "2026-12-21T04:09:09Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:09Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:09Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:09Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765802",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000491,
+      "runner_name": "GitHub Actions 1000000491",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765830,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddrhg",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765830",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765830",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:07Z",
+      "completed_at": "2026-12-21T04:11:12Z",
+      "name": "probe-6",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:09:08Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:09Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:09Z",
+          "completed_at": "2026-12-21T04:11:09Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765830",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000492,
+      "runner_name": "GitHub Actions 1000000492",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 156528765835,
+      "run_id": 50725967149,
+      "workflow_name": "bench-concurrency",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOWbYzSs8AAAAkcddriw",
+      "head_sha": "39e4b21fc048ab0e9dfc573507f0a778e5515a6c",
+      "url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/actions/jobs/156528765835",
+      "html_url": "https://github.com/tsftraders3-ops/tsf-factory-lab/actions/runs/50725967149/job/156528765835",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-21T04:09:00Z",
+      "started_at": "2026-12-21T04:09:07Z",
+      "completed_at": "2026-12-21T04:11:10Z",
+      "name": "probe-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:09:08Z"
+        },
+        {
+          "name": "Record probe telemetry",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-21T04:09:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Emit step summary",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-21T04:11:08Z",
+          "completed_at": "2026-12-21T04:11:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/tsftraders3-ops/tsf-factory-lab/check-runs/156528765835",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000495,
+      "runner_name": "GitHub Actions 1000000495",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    }
+  ]
+}
