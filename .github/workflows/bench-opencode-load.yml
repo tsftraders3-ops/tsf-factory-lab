@@ -1,45 +1,62 @@
 name: bench-opencode-load
-# E4b — rolling-window load probe (Phase 3/4 rate-limit evidence).
-# Each job makes a small fixed sequence of 1-turn calls spaced 30s apart,
-# mirroring the factory's sustained single-model usage, and records every
-# free-limit 429 + retryAfterMs per call index. Bounded: 10 calls/job.
+# E4c — session-scale 429 & sub-agent collision curve (Gen-3.5 hardening).
+#
+# Supersedes E4b's light 1-turn probe (60/60 clean): this harness runs REAL
+# sustained multi-turn, tool-call, growing-context sessions on the strict
+# allowlist models only — deepseek-v4.1-flash-free / muse-ember-1.1-free /
+# hy4-flash-free — measuring minutes-to-429, tokens-before-429, quota-pool
+# independence (pool variant: primary dies, then the OTHER family is probed
+# on the same runner IP), and sub-agent fan-out collision (fanout variant:
+# bulk reads delegated to a read-only scout on a second allowlist model).
+#
+# Driver + parser live in bench/ (external scripts — the column-0-heredoc
+# YAML post-mortem from E3 is LAW here: no embedded scripting in YAML).
 on:
   workflow_dispatch:
     inputs:
-      indices:
-        description: 'JSON array of probe indices, e.g. [0,1,2]'
-        default: '[0,1,2]'
+      variants:
+        description: 'JSON array of variant objects: {"v":"solo|fanout|pool|mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0}'
+        default: '[{"v":"mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0},{"v":"mechanics","model":"opencode/muse-ember-1.1-free","switch":"opencode/deepseek-v4.1-flash-free","sub":"opencode/hy4-flash-free","idx":1}]'
         type: string
-      model:
-        description: 'OpenCode model to probe'
-        default: 'opencode/deepseek-v4.1-flash-free#max'
+      minutes:
+        description: 'session budget per job (minutes)'
+        default: '50'
         type: string
-      calls:
-        description: 'sequential calls per job'
-        default: '10'
-        type: string
-      gap_s:
-        description: 'seconds between calls'
-        default: '30'
+      ntasks:
+        description: 'task-queue depth per session'
+        default: '24'
         type: string
       label:
         description: 'experiment label'
-        default: 'e4b-load'
+        default: 'e4c'
         type: string
 
 permissions:
   contents: read
 
 jobs:
-  load:
+  session:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 75
     strategy:
       fail-fast: false
+      max-parallel: 16
       matrix:
-        idx: ${{ fromJSON(inputs.indices) }}
-    name: load-${{ matrix.idx }}
+        variant: ${{ fromJSON(inputs.variants) }}
+    name: e4c-${{ matrix.variant.v }}-${{ matrix.variant.idx }}
+    env:
+      V: ${{ matrix.variant.v }}
+      MODEL: ${{ matrix.variant.model }}
+      SWITCH_MODEL: ${{ matrix.variant.switch }}
+      SUBAGENT_MODEL: ${{ matrix.variant.sub }}
+      IDX: ${{ matrix.variant.idx }}
+      LABEL: ${{ inputs.label }}
+      BUDGET_MINUTES: ${{ inputs.minutes }}
+      NTASKS: ${{ inputs.ntasks }}
     steps:
+      - name: Checkout lab tree (prompt-stable workspace)
+        uses: actions/checkout@v4
+
       - name: Install OpenCode v2 CLI
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash
@@ -47,42 +64,27 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Verify OpenCode CLI is on PATH
         run: opencode --version
-      - name: Sequential load probe
-        env:
-          MODEL: ${{ inputs.model }}
-          IDX: ${{ matrix.idx }}
-          CALLS: ${{ inputs.calls }}
-          GAP: ${{ inputs.gap_s }}
+
+      - name: Generate deterministic workload corpus
+        run: python3 bench/e4c_corpus.py 80 17 --out bench/workload
+
+      - name: Run E4c session driver
+        run: bash bench/e4c_driver.sh "$V"
+
+      - name: Emit driver summary
+        if: always()
         run: |
-          set +e
-          IP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"
-          echo "LOAD_PROBE idx=${IDX} model=${MODEL} calls=${CALLS} gap=${GAP}s ip=${IP}"
-          N429=0
-          OK=0
-          FAIL=0
-          i=1
-          while [ "$i" -le "${CALLS}" ]; do
-            T0="$(date +%s)"
-            timeout --signal=TERM --kill-after=10s 90s \
-              opencode run --standalone --auto --archived --format json --model "$MODEL" \
-              "Reply with exactly PROBE_OK_${i} and nothing else." \
-              > /tmp/call.jsonl 2> /tmp/call.err
-            RC=$?
-            T1="$(date +%s)"
-            RL=0
-            if grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/call.jsonl /tmp/call.err 2>/dev/null; then
-              RL=1; N429=$((N429+1))
-            fi
-            if [ "$RC" -eq 0 ] && grep -q "PROBE_OK_${i}" /tmp/call.jsonl 2>/dev/null; then
-              OK=$((OK+1)); STATUS=ok
-            elif [ "$RL" -eq 1 ]; then
-              STATUS=RATE_LIMITED
-            else
-              FAIL=$((FAIL+1)); STATUS=err
-            fi
-            RETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/call.jsonl /tmp/call.err 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
-            echo "CALL idx=${IDX} n=${i} status=${STATUS} rc=${RC} elapsed_s=$((T1-T0)) retry_after_ms=${RETRY:-0}"
-            i=$((i+1))
-            [ "$i" -le "${CALLS}" ] && sleep "${GAP}"
-          done
-          echo "LOAD_SUMMARY idx=${IDX} ip=${IP} ok=${OK} rate_limited=${N429} other_fail=${FAIL} total=${CALLS}"
+          echo "=== E4C RAW METRICS ($LABEL) ==="
+          cat /tmp/e4c/metrics.jsonl 2>/dev/null || echo "no metrics"
+          echo "=== worklog entries: $(ls bench/worklog 2>/dev/null | wc -l) ==="
+
+      - name: Upload E4c raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e4c-${{ inputs.label }}-${{ matrix.variant.v }}-${{ matrix.variant.idx }}
+          retention-days: 14
+          path: |
+            /tmp/e4c/
+            bench/worklog/
+          if-no-files-found: ignore
