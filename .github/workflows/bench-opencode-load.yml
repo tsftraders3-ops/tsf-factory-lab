@@ -2,12 +2,17 @@ name: bench-opencode-load
 # E4c — session-scale 429 & sub-agent collision curve (Gen-3.5 hardening).
 #
 # Supersedes E4b's light 1-turn probe (60/60 clean): this harness runs REAL
-# sustained multi-turn, tool-call, growing-context sessions on the strict
-# allowlist models only — deepseek-v4.1-flash-free / muse-ember-1.1-free /
-# hy4-flash-free — measuring minutes-to-429, tokens-before-429, quota-pool
-# independence (pool variant: primary dies, then the OTHER family is probed
-# on the same runner IP), and sub-agent fan-out collision (fanout variant:
-# bulk reads delegated to a read-only scout on a second allowlist model).
+# sustained multi-turn, tool-call sessions on the strict allowlist models
+# only — deepseek-v4.1-flash-free / muse-ember-1.1-free / hy4-flash-free —
+# as ONE `opencode run` invocation whose internal agent tool-loop makes the
+# many turns (wave-1 evidence 2026-12-21: multi-invocation `-s` continuation
+# trips the anonymous free-limit monetization gate 13/13, single-invocation
+# calls were clean 6/6 — so the sustained session IS the single invocation,
+# exactly like production workers). Measures minutes-to-429,
+# tokens-before-429, quota-pool independence (pool variant: primary dies,
+# then the OTHER family is probed on the same runner IP), and sub-agent
+# fan-out collision (fanout variant: bulk reads delegated to a read-only
+# scout on a second allowlist model).
 #
 # Driver + parser live in bench/ (external scripts — the column-0-heredoc
 # YAML post-mortem from E3 is LAW here: no embedded scripting in YAML).
@@ -25,10 +30,6 @@ on:
       gap_s:
         description: 'default inter-call gap seconds (overridable per variant object)'
         default: '30'
-        type: string
-      ntasks:
-        description: 'task-queue depth per session'
-        default: '24'
         type: string
       label:
         description: 'experiment label'
@@ -56,7 +57,6 @@ jobs:
       IDX: ${{ matrix.variant.idx }}
       LABEL: ${{ inputs.label }}
       BUDGET_MINUTES: ${{ inputs.minutes }}
-      NTASKS: ${{ inputs.ntasks }}
       GAP_S: ${{ matrix.variant.gap || inputs.gap_s }}
     steps:
       - name: Checkout lab tree (prompt-stable workspace)

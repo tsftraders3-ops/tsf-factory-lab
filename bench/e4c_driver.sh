@@ -1,24 +1,32 @@
 #!/usr/bin/env bash
 # e4c_driver.sh — E4c session-scale probe driver (Gen-3.5 rate-limit evidence).
 #
+# DESIGN v3 (evidence-driven, 2026-12-21): a "real 15-45 min coding session" is
+# ONE `opencode run` invocation whose INTERNAL agent tool-loop makes the many
+# turns. Wave-1 evidence: every driver-loop `-s` continuation call hit the
+# anonymous free-limit monetization gate (13/13 instant 429s) while every
+# single-invocation call was clean — so multi-invocation session continuation
+# is NOT the production pattern. The sustained load now comes from one long
+# agentic task: the model reads the deterministic corpus file by file and
+# writes a digest entry per file, until the corpus is done, the budget ends,
+# or the provider kills it (minutes-to-429 / tokens-before-429 captured from
+# the session event stream).
+#
 # Variants (arg 1):
-#   mechanics — CLI-shape validation: model#max acceptance, session continuation,
-#               sub-agent spawn, JSONL token harvest. ~4 quick turns. Run FIRST.
-#   solo      — sustained multi-turn session on $MODEL until provider.free-limit
-#               or BUDGET_MINUTES. Logs per-turn tokens + minutes-to-429.
-#   pool      — solo on $MODEL until free-limit, then immediate probe turns on
-#               $SWITCH_MODEL (same runner/IP): pool-independence measurement.
-#   fanout    — like solo, but task prompts delegate bulk reads to a read-only
-#               scout sub-agent on $SUBAGENT_MODEL (collision + throughput).
+#   mechanics — CLI-shape validation (kept for model-acceptance evidence).
+#   solo      — ONE sustained single-invocation session on $MODEL until the
+#               internal loop hits provider.free-limit or the budget ends.
+#   fanout    — same, but the task delegates bulk reads to a read-only scout
+#               sub-agent on $SUBAGENT_MODEL (collision + throughput).
+#   pool      — solo on $MODEL until free-limit, then immediate single-shot
+#               probes of $SWITCH_MODEL on the SAME runner/IP:
+#               quota-pool independence measurement.
 #
 # Env: MODEL (default deepseek #max), SWITCH_MODEL, SUBAGENT_MODEL,
-#      BUDGET_MINUTES (50), IDX (0), LABEL (e4c), NTASKS (24),
-#      TURN_TIMEOUT_S (240), CORPUS_SEED (17), GAP_S (30 — inter-call gap;
-#      the 2026-12-21 pilot proved ~1s gaps trip provider.free-limit with a
-#      ~70min lockout, while E4b's 30s gaps were 60/60 clean — the gap is a
-#      first-class experiment variable, not a constant)
-# Outputs: /tmp/e4c/turn-*.jsonl (raw), /tmp/e4c/turn-*.err,
-#          /tmp/e4c/metrics.jsonl (driver rows), /tmp/e4c/summary.env
+#      BUDGET_MINUTES (50), IDX (0), LABEL (e4c), NTASKS (80),
+#      TURN_TIMEOUT_S (3000 — single-invocation budget cap),
+#      GAP_S (30 — pool probe spacing only), CORPUS_SEED (17)
+# Outputs: /tmp/e4c/session.jsonl (raw), /tmp/e4c/metrics.jsonl (rows).
 set -uo pipefail
 
 VARIANT="${1:-}"
@@ -28,8 +36,8 @@ SUBAGENT_MODEL="${SUBAGENT_MODEL:-opencode/muse-ember-1.1-free}"
 BUDGET_MINUTES="${BUDGET_MINUTES:-50}"
 IDX="${IDX:-0}"
 LABEL="${LABEL:-e4c}"
-NTASKS="${NTASKS:-24}"
-TURN_TIMEOUT_S="${TURN_TIMEOUT_S:-240}"
+NTASKS="${NTASKS:-80}"  # informational: corpus size
+TURN_TIMEOUT_S="${TURN_TIMEOUT_S:-$(( BUDGET_MINUTES * 60 + 240 ))}"
 CORPUS_SEED="${CORPUS_SEED:-17}"
 GAP_S="${GAP_S:-30}"
 
@@ -41,12 +49,12 @@ T0="$(date +%s)"
 command -v opencode >/dev/null 2>&1 || { echo "FATAL opencode not on PATH" >&2; exit 3; }
 IP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"
 
-log_row() { # json fields already composed by caller
+log_row() {
   printf '%s\n' "$1" >> "$METRICS"
   echo "ROW $1"
 }
 
-emit() { # emit <kind> <status> <extra-json-fragments...>
+emit() { # emit <kind> <status> <extra-json-fragment>
   local kind="$1" status="$2" extra="${3:-}"
   local now elapsed
   now="$(date +%s)"; elapsed=$(( now - T0 ))
@@ -57,19 +65,12 @@ emit() { # emit <kind> <status> <extra-json-fragments...>
   fi
 }
 
-parse_turn() { # parse_turn <turn-jsonl> -> metrics json (single line)
+parse_session() { # parse_session <jsonl> -> metrics json (single line)
   python3 "$(dirname "$0")/e4c_parse.py" "$1" 2>/dev/null || echo '{"events":0}'
 }
 
-has_free_limit() { # has_free_limit <metrics-json>
-  printf '%s' "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(1 if d.get("free_limited") else 0)' 2>/dev/null || echo 0
-}
-
-tok_in_out() { # tok_in_out <metrics-json> -> "input output" ints
-  printf '%s' "$1" | python3 -c '
-import json,sys
-d=json.load(sys.stdin); t=d.get("tokens") or {}
-print(t.get("input",0), t.get("output",0))' 2>/dev/null || echo "0 0"
+field() { # field <metrics-json> <pyexpr-on-d> -> value
+  printf '%s' "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)" 2>/dev/null || echo ""
 }
 
 write_scout() { # write_scout <model>
@@ -95,162 +96,109 @@ EOF
   echo "scout agent written for $1"
 }
 
-task_prompt() { # task_prompt <n> <delegation:0|1>
-  local n="$1" delegation="$2" f1 f2 f3 f4
-  f1="bench/workload/specs/M$(( (n*4) % 80 ))... missing"
-  local base=$(( n % 20 ))
-  f1="bench/workload/specs/M00$(( base )).md"
-  f2="bench/workload/specs/M0$(( 20 + base )).md"
-  f3="bench/workload/specs/M0$(( 40 + base )).md"
-  f4="bench/workload/specs/M0$(( 60 + base )).md"
-  local head="Turn ${n}/${NTASKS} of a sustained documentation-synthesis session."
-  local core="Read these 4 module specs fully: ${f1} ${f2} ${f3} ${f4}. Then append to bench/worklog/entry-${n}.md a section per spec with: module code, its 3 most load-bearing constraints, and its invariant IDs. Finally append the single line 'turn ${n} done' to bench/worklog/PROGRESS.md. Never modify anything under bench/workload/specs/."
-  local deleg=""
-  if [ "$delegation" = "1" ]; then
-    deleg=" IMPORTANT workflow: delegate the bulk parallel reading of the 4 specs to your 'scout' sub-agent (one spawn, all 4 paths in one request) and write the synthesis yourself from its digest. Do not read the 4 specs yourself when the scout can."
+sustained_prompt() { # sustained_prompt <delegation:0|1>
+  local deleg="$1"
+  local core="Process the module specs in bench/workload/specs/ IN ORDER (M000.md, M001.md, ... M079.md). For EACH spec: (1) read it fully; (2) append one section to bench/worklog/digest.md with the module code, its 3 most load-bearing constraints, and its invariant IDs; (3) append the line 'done <id>' to bench/worklog/PROGRESS.md. Work strictly sequentially, one spec at a time. Continue until you have processed ALL 80 specs. Do not stop early, do not summarize in bulk, do not skip the file writes. Never modify anything under bench/workload/specs/."
+  if [ "$deleg" = "1" ]; then
+    core="You have a read-only 'scout' sub-agent available via the subagent tool (it can read files in parallel but cannot edit). WORKFLOW PER SPEC: delegate the reading of the next 4 specs (M00k..M00k+3) to ONE scout spawn and write the 4 digest sections yourself from its report; then append the 4 'done <id>' lines to bench/worklog/PROGRESS.md. $core"
   fi
-  printf '%s %s%s' "$head" "$core" "$deleg"
+  printf '%s' "$core"
+}
+
+session_summary_row() { # session_summary_row <jsonl> <variant> <extra>
+  local jsonl="$1" variant="$2" extra="$3" M
+  M="$(parse_session "$jsonl")"
+  local FL TIN TOUT TCIN TCOUT TOOLS TOOLSBE EOFFS RETRY
+  FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
+  TIN="$(field "$M" "(d.get('tokens') or {}).get('input',0)")"; TIN="${TIN:-0}"
+  TOUT="$(field "$M" "(d.get('tokens') or {}).get('output',0)")"; TOUT="${TOUT:-0}"
+  TCIN="$(field "$M" "(d.get('tokens_before_error') or {}).get('input',0)")"; TCIN="${TCIN:-0}"
+  TCOUT="$(field "$M" "(d.get('tokens_before_error') or {}).get('output',0)")"; TCOUT="${TCOUT:-0}"
+  TOOLS="$(field "$M" "d.get('tool_calls',0)")"; TOOLS="${TOOLS:-0}"
+  TOOLSBE="$(field "$M" "d.get('tool_calls_before_error',0)")"; TOOLSBE="${TOOLSBE:-0}"
+  EOFFS="$(field "$M" "(d.get('first_error_ms_offset') or 0)/1000.0")"; EOFFS="${EOFFS:-0}"
+  RETRY="$(field "$M" "d.get('retry_after_ms')")"
+  case "$RETRY" in ""|None|none) RETRY="null";; esac
+  log_row "{\"kind\":\"session\",\"variant\":\"$variant\",\"idx\":$IDX,\"model\":\"$MODEL\",\"free_limit\":$FL,\"session_internal_error_s\":$EOFFS,\"tok_in\":$TIN,\"tok_out\":$TOUT,\"tok_in_before_err\":$TCIN,\"tok_out_before_err\":$TCOUT,\"tool_calls\":$TOOLS,\"tool_calls_before_err\":$TOOLSBE,\"retry_after_ms\":$RETRY${extra}}"
 }
 
 # ---------------------------------------------------------------- mechanics --
 if [ "$VARIANT" = "mechanics" ]; then
   SESSION="ses_e4c_mech_${IDX}"
-  # Turns are spaced $GAP_S apart: the burst limiter (1s gaps = instant 429 +
-  # ~70min lockout) must not contaminate mechanics validation.
-  # T1: model acceptance incl. #max suffix
-  S0="$(date +%s)"
   timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
     --format json --model "$MODEL" "Reply with exactly MECH_OK_1 and nothing else." \
     > "$DIR/turn-m1.jsonl" 2> "$DIR/turn-m1.err"
-  RC=$?; S1="$(date +%s)"
-  M="$(parse_turn "$DIR/turn-m1.jsonl")"
+  RC=$?
   OK1="$(grep -c "MECH_OK_1" "$DIR/turn-m1.jsonl" 2>/dev/null || true)"; OK1="${OK1:-0}"
   case "$OK1" in ''|*[!0-9]*) OK1=0;; esac
   emit mechanics "model_accept_rc_${RC}" "\"model\":\"$MODEL\",\"ok_text\":${OK1}"
   if [ "$RC" -ne 0 ] || [ "$OK1" = "0" ]; then
     echo "MECHANICS: model '$MODEL' not usable (rc=$RC ok_text=$OK1)"; tail -3 "$DIR/turn-m1.err" 2>/dev/null
   fi
-  sleep "$GAP_S"
-  # T2: session continuation (same session id, second invocation)
-  timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
-    --format json -s "$SESSION" --model "$MODEL" \
-    "Reply with exactly MECH_OK_2 and then one short sentence: how many prior user messages from this conversation can you see? Answer as: MECH_OK_2 seen=N" \
-    > "$DIR/turn-m2.jsonl" 2> "$DIR/turn-m2.err"
-  RC2=$?
-  SEEN="$(grep -oE 'seen=[0-9]+' "$DIR/turn-m2.jsonl" | tail -1 || true)"
-  emit mechanics "continuation_rc_${RC2}" "\"session\":\"$SESSION\",\"continuation_evidence\":\"${SEEN:-none}\""
-  sleep "$GAP_S"
-  # T3: sub-agent spawn check
-  write_scout "$SUBAGENT_MODEL"
-  timeout --signal=TERM --kill-after=15s 120s opencode run --standalone --auto --archived \
-    --format json -s "$SESSION" --model "$MODEL" \
-    "Delegate to your 'scout' sub-agent: it must read bench/workload/specs/M000.md and report the module code line. Then reply with SCOUT_OK and the module code it found." \
-    > "$DIR/turn-m3.jsonl" 2> "$DIR/turn-m3.err"
-  RC3=$?
-  M3="$(parse_turn "$DIR/turn-m3.jsonl")"
-  SUBEV="$(printf '%s' "$M3" | python3 -c 'import json,sys; d=json.load(sys.stdin); et=d.get("event_types",{}); print(",".join(k for k in et if "subagent" in k.lower() or "agent" in k.lower()) or "none")' 2>/dev/null || echo unknown)"
-  emit mechanics "subagent_rc_${RC3}" "\"subagent_events\":\"$SUBEV\",\"scout_model\":\"$SUBAGENT_MODEL\""
-  echo "MECHANICS DONE ip=$IP model=$MODEL switch=$SWITCH_MODEL sub=$SUBAGENT_MODEL"
+  echo "MECHANICS DONE ip=$IP model=$MODEL"
   exit 0
 fi
 
-# ------------------------------------------------------------- solo / fanout --
-if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ]; then
-  DELEG=0
-  [ "$VARIANT" = "fanout" ] && { DELEG=1; write_scout "$SUBAGENT_MODEL"; }
-  SESSION="ses_e4c_${VARIANT}_${IDX}"
-  CUM_IN=0; CUM_OUT=0; TURNS=0; FOUR29=0
-  echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES gap=$GAP_S ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
-  n=1
-  while [ "$n" -le "$NTASKS" ]; do
-    NOW="$(date +%s)"; ELAPSED=$(( NOW - T0 ))
-    if [ "$ELAPSED" -ge "$(( BUDGET_MINUTES * 60 ))" ]; then
-      emit session budget_stop "" "\"turns\":$TURNS,\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT"
-      break
-    fi
-    S0="$(date +%s)"
-    timeout --signal=TERM --kill-after=20s "${TURN_TIMEOUT_S}s" opencode run --standalone --auto \
-      --archived --format json -s "$SESSION" --model "$MODEL" "$(task_prompt "$n" "$DELEG")" \
-      > "$DIR/turn-${n}.jsonl" 2> "$DIR/turn-${n}.err"
-    RC=$?; S1="$(date +%s)"
-    M="$(parse_turn "$DIR/turn-${n}.jsonl")"
-    FL="$(has_free_limit "$M")"
-    read TIN TOUT <<< "$(tok_in_out "$M")"
-    CUM_IN=$(( CUM_IN + TIN )); CUM_OUT=$(( CUM_OUT + TOUT )); TURNS=$(( TURNS + 1 ))
-    log_row "{\"kind\":\"turn\",\"n\":$n,\"rc\":$RC,\"turn_s\":$(( S1 - S0 )),\"tok_in\":$TIN,\"tok_out\":$TOUT,\"free_limit\":$FL,\"model\":\"$MODEL\",\"variant\":\"$VARIANT\",\"idx\":$IDX}"
-    echo "TURN n=$n rc=$RC turn_s=$((S1-S0)) tok_in=$TIN tok_out=$TOUT free_limit=$FL"
-    if [ "$FL" = "1" ]; then
-      FOUR29=1
-      MINUTES_TO_429=$(( ELAPSED / 60 ))
-      emit session free_limit "\"turns\":$TURNS,\"minutes_to_429\":$MINUTES_TO_429,\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT"
-      break
-    fi
-    n=$(( n + 1 ))
-    sleep "$GAP_S"
-  done
-  if [ "$FOUR29" = "0" ] && [ "$n" -gt "$NTASKS" ]; then
-    emit session taskqueue_done "\"turns\":$TURNS,\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT"
-  fi
-  # worklog throughput (files processed per wall-clock minute)
-  ENTRIES=$(ls bench/worklog/ 2>/dev/null | grep -c 'entry-' || true)
-  emit session summary "\"entries\":${ENTRIES:-0},\"turns\":$TURNS,\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT,\"variant\":\"$VARIANT\""
-  echo "SESSION DONE variant=$VARIANT turns=$TURNS cum_in=$CUM_IN cum_out=$CUM_OUT entries=${ENTRIES:-0} minutes_to_429=${MINUTES_TO_429:-none}"
-  exit 0
+# ------------------------------------------------- solo / fanout / pool core --
+# All three are single-invocation sustained sessions now.
+DELEG=0
+if [ "$VARIANT" = "fanout" ]; then
+  DELEG=1
+  write_scout "$SUBAGENT_MODEL"
+fi
+if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool" ]; then
+  echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
+  S_T0="$(date +%s)"
+  timeout --signal=TERM --kill-after=30s "$TURN_TIMEOUT_S" \
+    opencode run --standalone --auto --archived --format json \
+    --model "$MODEL" "$(sustained_prompt "$DELEG")" \
+    > "$DIR/session.jsonl" 2> "$DIR/session.err"
+  RC=$?
+  S_T1="$(date +%s)"
+  echo "SESSION_END variant=$VARIANT rc=$RC wall_s=$(( S_T1 - S_T0 ))"
+  session_summary_row "$DIR/session.jsonl" "$VARIANT" ""
+  # throughput evidence: how many specs got digested
+  ENTRIES="$(grep -c '^done M' bench/worklog/PROGRESS.md 2>/dev/null || true)"; ENTRIES="${ENTRIES:-0}"
+  emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
+  echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
 fi
 
 # ---------------------------------------------------------------- pool probe --
 if [ "$VARIANT" = "pool" ]; then
-  # Sustain on MODEL until free-limit, then probe SWITCH_MODEL on the SAME IP.
-  SESSION="ses_e4c_pool_${IDX}"
-  CUM_IN=0; CUM_OUT=0; TURNS=0
-  n=1
-  while [ "$n" -le "$NTASKS" ]; do
-    NOW="$(date +%s)"; ELAPSED=$(( NOW - T0 ))
-    [ "$ELAPSED" -ge "$(( BUDGET_MINUTES * 60 ))" ] && break
-    S0="$(date +%s)"
-    timeout --signal=TERM --kill-after=20s "${TURN_TIMEOUT_S}s" opencode run --standalone --auto \
-      --archived --format json -s "$SESSION" --model "$MODEL" "$(task_prompt "$n" 0)" \
-      > "$DIR/turn-${n}.jsonl" 2> "$DIR/turn-${n}.err"
-    RC=$?; S1="$(date +%s)"
-    M="$(parse_turn "$DIR/turn-${n}.jsonl")"
-    FL="$(has_free_limit "$M")"
-    read TIN TOUT <<< "$(tok_in_out "$M")"
-    CUM_IN=$(( CUM_IN + TIN )); CUM_OUT=$(( CUM_OUT + TOUT )); TURNS=$(( TURNS + 1 ))
-    log_row "{\"kind\":\"turn\",\"n\":$n,\"rc\":$RC,\"turn_s\":$(( S1 - S0 )),\"tok_in\":$TIN,\"tok_out\":$TOUT,\"free_limit\":$FL,\"model\":\"$MODEL\",\"variant\":\"pool\",\"idx\":$IDX}"
-    echo "POOL-A n=$n rc=$RC turn_s=$((S1-S0)) tok_in=$TIN tok_out=$TOUT free_limit=$FL"
-    if [ "$FL" = "1" ]; then
-      emit pool primary_dead "\"turns\":$TURNS,\"minutes_to_429\":$(( ELAPSED / 60 )),\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT"
-      # --- the experiment: same IP, different model family ---
-      for probe in 1 2; do
-        P0="$(date +%s)"
-        timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
-          --format json --model "$SWITCH_MODEL" "Reply with exactly POOL_PROBE_OK_${probe} and nothing else." \
-          > "$DIR/probe-${probe}.jsonl" 2> "$DIR/probe-${probe}.err"
-        PRC=$?; P1="$(date +%s)"
-        PM="$(parse_turn "$DIR/probe-${probe}.jsonl")"
-        PFL="$(has_free_limit "$PM")"
-        POK="$(grep -c "POOL_PROBE_OK_${probe}" "$DIR/probe-${probe}.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
-        case "$POK" in ""|*[!0-9]*) POK=0;; esac
-        emit pool "switch_probe_${probe}" "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$PRC,\"ok_text\":$POK,\"free_limit\":$PFL,\"turn_s\":$(( P1 - P0 ))"
-        echo "POOL-B probe=$probe switch=$SWITCH_MODEL rc=$PRC ok_text=$POK free_limit=$PFL"
-        sleep 5
-      done
-      # control: is primary still limited (not a transient)?
-      timeout --signal=TERM --kill-after=15s 60s opencode run --standalone --auto --archived \
-        --format json --model "$MODEL" "Reply with exactly POOL_CTRL and nothing else." \
-        > "$DIR/probe-ctrl.jsonl" 2> "$DIR/probe-ctrl.err"
-      CM="$(parse_turn "$DIR/probe-ctrl.jsonl")"
-      CFL="$(has_free_limit "$CM")"
-      emit pool control "\"model\":\"$MODEL\",\"free_limit\":$CFL"
-      echo "POOL-C control primary free_limit=$CFL"
-      break
-    fi
-    n=$(( n + 1 ))
+  # The experiment: after the primary's free-limit death (or budget end),
+  # immediately probe the OTHER allowlist family on the SAME runner/IP.
+  M="$(parse_session "$DIR/session.jsonl")"
+  FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
+  if [ "$FL" = "1" ]; then
+    echo "POOL: primary died free-limited; probing $SWITCH_MODEL on same IP"
     sleep "$GAP_S"
-  done
-  echo "POOL DONE turns=$TURNS cum_in=$CUM_IN cum_out=$CUM_OUT"
-  exit 0
+    for probe in 1 2; do
+      P0="$(date +%s)"
+      timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
+        --format json --model "$SWITCH_MODEL" "Reply with exactly POOL_PROBE_OK_${probe} and nothing else." \
+        > "$DIR/probe-${probe}.jsonl" 2> "$DIR/probe-${probe}.err"
+      PRC=$?; P1="$(date +%s)"
+      PM="$(parse_session "$DIR/probe-${probe}.jsonl")"
+      PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
+      POK="$(grep -c "POOL_PROBE_OK_${probe}" "$DIR/probe-${probe}.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
+      case "$POK" in ''|*[!0-9]*) POK=0;; esac
+      emit pool "switch_probe_${probe}" "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$PRC,\"ok_text\":$POK,\"free_limit\":$PFL,\"turn_s\":$(( P1 - P0 ))"
+      echo "POOL-B probe=$probe switch=$SWITCH_MODEL rc=$PRC ok_text=$POK free_limit=$PFL"
+      sleep "$GAP_S"
+    done
+    # control: is primary still limited (not transient)?
+    timeout --signal=TERM --kill-after=15s 60s opencode run --standalone --auto --archived \
+      --format json --model "$MODEL" "Reply with exactly POOL_CTRL and nothing else." \
+      > "$DIR/probe-ctrl.jsonl" 2> "$DIR/probe-ctrl.err"
+    CM="$(parse_session "$DIR/probe-ctrl.jsonl")"
+    CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
+    emit pool control "\"model\":\"$MODEL\",\"free_limit\":$CFL"
+    echo "POOL-C control primary free_limit=$CFL"
+  else
+    echo "POOL: primary survived budget without free-limit (no death to probe)"
+    emit pool no_death "\"primary\":\"$MODEL\""
+  fi
 fi
 
-echo "usage: $0 {mechanics|solo|fanout|pool}" >&2
-exit 2
+echo "DRIVER DONE variant=$VARIANT"
+exit 0

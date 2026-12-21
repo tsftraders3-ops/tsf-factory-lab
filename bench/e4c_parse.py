@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """e4c_parse.py — defensive parser for OpenCode v2 `run --format json` event streams.
 
-OpenCode emits one JSON object per line (step_start, tool events, message parts,
-errors). The exact token field layout varies by event type; this parser walks
-every event and harvests anything that looks like token usage, so the harness
-gets numbers on the first run instead of a format-research round-trip. Fields
-are reported both summed and per-event so the raw artifacts (also uploaded)
-allow exact reconciliation later.
+OpenCode emits one JSON object per line (step_start, tool events, text parts,
+step_finish with per-step token usage, errors). This parser harvests:
+  - total events / event-type census / tool calls
+  - token usage from any tokens/usage dict (incl. nested cache.read/write)
+  - the FIRST error event with its time offset and the token totals BEFORE it
+    (minutes-to-429 and tokens-before-429 for session-scale probes)
+  - free-limit detection and retryAfterMs
 
 Usage: e4c_parse.py <session.jsonl>       # prints one metrics JSON line
 """
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -22,8 +22,7 @@ TOKEN_KEYS = {"input", "output", "reasoning", "cacheRead", "cacheWrite", "total"
 
 def harvest_tokens(obj):
     """Recursively collect token usage from dicts named tokens/usage (incl. the
-    nested cache.read / cache.write shape observed live 2026-12-21:
-    part.tokens = {input, output, reasoning, cache:{read, write}})."""
+    nested cache.read / cache.write shape observed live 2026-12-21)."""
     found = {}
     stack = [obj]
     while stack:
@@ -63,10 +62,18 @@ def parse(path: str) -> dict:
             continue
     types: dict[str, int] = {}
     tokens = {}
+    tokens_before_error = {}
+    saw_error = False
     tool_calls = 0
+    tool_calls_before_error = 0
     errors = []
     texts = []
+    first_error_ms_offset = None
+    t0_ms = None
     for ev in events:
+        ts = ev.get("timestamp")
+        if isinstance(ts, (int, float)) and t0_ms is None:
+            t0_ms = ts
         t = ev.get("type")
         if isinstance(t, str):
             types[t] = types.get(t, 0) + 1
@@ -77,9 +84,14 @@ def parse(path: str) -> dict:
                 types[f"part:{pt}"] = types.get(f"part:{pt}", 0) + 1
             if pt == "tool":
                 tool_calls += 1
+                if not saw_error:
+                    tool_calls_before_error += 1
             if pt == "text":
                 texts.append(str(part.get("text", "")))
         if ev.get("type") == "error":
+            saw_error = True
+            if first_error_ms_offset is None and t0_ms is not None and isinstance(ts, (int, float)):
+                first_error_ms_offset = int(ts - t0_ms)
             err = ev.get("error")
             if isinstance(err, dict):
                 errors.append({
@@ -88,15 +100,22 @@ def parse(path: str) -> dict:
                     "retryAfterMs": err.get("retryAfterMs"),
                 })
         tok = harvest_tokens(ev)
-        for k, v in tok.items():
-            tokens[k] = tokens.get(k, 0) + v
+        if tok:
+            if not saw_error:
+                for k, v in tok.items():
+                    tokens_before_error[k] = tokens_before_error.get(k, 0) + v
+            for k, v in tok.items():
+                tokens[k] = tokens.get(k, 0) + v
     text_blob = "\n".join(texts)
     return {
         "events": len(events),
         "event_types": types,
         "tool_calls": tool_calls,
+        "tool_calls_before_error": tool_calls_before_error,
         "tokens": tokens,
+        "tokens_before_error": tokens_before_error,
         "errors": errors,
+        "first_error_ms_offset": first_error_ms_offset,
         "free_limited": any(
             e.get("type") == "provider.free-limit" or e.get("status") == 429
             for e in errors
