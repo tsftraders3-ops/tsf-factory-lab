@@ -167,11 +167,18 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
   PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
   POK="$(grep -c "PRE_OK" "$DIR/preflight.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
   case "$POK" in ''|*[!0-9]*) POK=0;; esac
-  if [ "$PFL" = "1" ] || [ "$POK" = "0" ]; then
+  if [ "$PFL" = "1" ]; then
     RETRY="$(field "$PM" "d.get('retry_after_ms')")"; case "$RETRY" in ''|None|none) RETRY="null";; esac
     log_row "{\"kind\":\"session\",\"variant\":\"$VARIANT\",\"idx\":$IDX,\"model\":\"$MODEL\",\"status\":\"pre_exhausted\",\"free_limit\":1,\"preflight_rc\":$PRC,\"retry_after_ms\":$RETRY}"
-    echo "SESSION_PRE_EXHAUSTED variant=$VARIANT model=$MODEL — pool already dead at start (retryAfterMs=$RETRY); not burning the session budget"
-    emit session pre_exhausted ""\"pre_exhausted\":true,\"retry_after_ms\":$RETRY""
+    echo "SESSION_PRE_EXHAUSTED variant=$VARIANT model=$MODEL — pool free-limited at start (retryAfterMs=$RETRY); not burning the session budget"
+    emit session pre_exhausted "\"pre_exhausted\":true,\"retry_after_ms\":$RETRY"
+    exit 0
+  elif [ "$POK" = "0" ]; then
+    # round-8: a probe that failed WITHOUT a parsed free-limit event is a
+    # preflight FAILURE (timeout/bad model/CLI error) — a distinct status,
+    # never miscounted as pool exhaustion.
+    emit session preflight_failed "\"preflight_rc\":$PRC,\"ok_text\":$POK"
+    echo "SESSION_PREFLIGHT_FAILED variant=$VARIANT model=$MODEL rc=$PRC ok_text=$POK (no free-limit event — CLI/timeout failure)"
     exit 0
   fi
   emit session preflight_clean "\"pre_rc\":$PRC,\"turn_s\":$(( P1T - P0T ))"

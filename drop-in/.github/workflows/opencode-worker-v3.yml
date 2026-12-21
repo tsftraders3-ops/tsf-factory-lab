@@ -1,9 +1,21 @@
 name: OpenCode Worker (Gen3.5)
-# Gen-3.5 worker: atomic queue claim + STRICT allowlist models (zero-downgrade
-# rule) + scout sub-agent harness + dispatch jitter + telemetry sidecar
-# (rework_cost_min + invariant_delta_per_100k_tokens). Wraps the proven
-# Gen-2 run_worker.sh engine (probe, retryAfterMs-aware backoff, boundary
-# guard, force-with-lease publication) — see migration guide for the patch order.
+# Gen-3.5 worker — TWO-JOB trust boundary (Blind-Critic round-8 P0 fix,
+# mirroring the orchestrator's round-6 redesign):
+#
+#   JOB 1 (session, UNTRUSTED): the OpenCode session lives here — NO tokens
+#   in its env, no persisted credentials, a disposable runner. The lease
+#   claim is a separate tokened NON-model step (the mutex must exist before
+#   work starts). The job's only lasting outputs are DATA: the working-tree
+#   patch + the base SHA + the telemetry sidecar.
+#
+#   JOB 2 (gate-and-publish, TRUSTED): fresh origin checkout, base
+#   verification, patch-as-data application, .github rider rejection,
+#   the lane gate + publication with the tokens job 1 never saw, lease
+#   release on green.
+#
+# Engine contract (migration guide): run_worker.sh --session-only runs the
+# model session and leaves the tree; --publish-only runs the gradle gate,
+# publication, telemetry, and chain dispatch.
 
 on:
   workflow_dispatch:
@@ -43,7 +55,7 @@ on:
     - cron: "37 2/6 * * *"
     - cron: "53 4/6 * * *"
     - cron: "19 5/6 * * *"
-    - cron: "7 3/6 * * *"    # integration lane (T1) — dispatchable via schedule AND manual role choice
+    - cron: "7 3/6 * * *"    # integration lane (T1)
 
 permissions:
   actions: write
@@ -51,28 +63,64 @@ permissions:
   issues: write
   pull-requests: write
 
+concurrency:
+  # unified per-lane token across trigger types (manual + scheduled collide
+  # on the SAME lane group).
+  group: opencode-worker-${{ github.event.inputs.role || (github.event.schedule == '13 1/6 * * *' && 'audio') || (github.event.schedule == '37 2/6 * * *' && 'ui-core') || (github.event.schedule == '53 4/6 * * *' && 'ui-ai') || (github.event.schedule == '19 5/6 * * *' && 'db-search') || (github.event.schedule == '7 3/6 * * *' && 'integration') || 'audio' }}
+  cancel-in-progress: false
+
 jobs:
-  work:
+  session:
     runs-on: ubuntu-latest
     timeout-minutes: 165
-    concurrency:
-      # Blind-Critic round-6: manual dispatches and scheduled runs must share
-      # the SAME per-lane token, or they collide across trigger types. The
-      # schedule→lane mapping here mirrors the resolve step exactly.
-      group: opencode-worker-${{ github.event.inputs.role || (github.event.schedule == '13 1/6 * * *' && 'audio') || (github.event.schedule == '37 2/6 * * *' && 'ui-core') || (github.event.schedule == '53 4/6 * * *' && 'ui-ai') || (github.event.schedule == '19 5/6 * * *' && 'db-search') || (github.event.schedule == '7 3/6 * * *' && 'integration') || 'audio' }}
-      cancel-in-progress: false
+    outputs:
+      base_sha: ${{ steps.base.outputs.base_sha }}
+      role_id: ${{ steps.resolve.outputs.role }}
     steps:
-      - name: Checkout native integration branch
+      - name: Checkout native integration branch (disposable, no persisted creds)
         uses: actions/checkout@v4
         with:
           ref: native-kotlin-compose
           fetch-depth: 0
-          persist-credentials: false   # Blind-Critic round-4: the OpenCode session must never read the checkout token
+          persist-credentials: false
 
-      - name: Configure git identity
+      - name: Record the immutable checkout SHA (BEFORE the untrusted session runs)
+        id: base
+        run: echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve lane from dispatch input or schedule (fail-closed mapping)
+        id: resolve
+        env:
+          DISPATCHED_ROLE: ${{ github.event.inputs.role }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
-          git config user.name "tsf-opencode-bot"
-          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+          # Scheduled runs map cron->lane explicitly; unmapped schedules FAIL
+          # (no silent audio default). The lane feeds the lease claim below.
+          if [ -n "${DISPATCHED_ROLE:-}" ] && [ "${DISPATCHED_ROLE}" != "" ]; then
+            ROLE="${DISPATCHED_ROLE}"
+          else
+            case "${SCHEDULE:-}" in
+              "13 1/6 * * *") ROLE="audio";;
+              "37 2/6 * * *") ROLE="ui-core";;
+              "53 4/6 * * *") ROLE="ui-ai";;
+              "19 5/6 * * *") ROLE="db-search";;
+              "7 3/6 * * *") ROLE="integration";;
+              "") ROLE="audio";;
+              *)
+                echo "::error::schedule '${SCHEDULE}' has no lane mapping — add it to this case block (fail-closed, no silent default)"; exit 2;;
+            esac
+          fi
+          echo "resolved lane: ${ROLE} (dispatched='${DISPATCHED_ROLE:-}', schedule='${SCHEDULE:-}')"
+          echo "ROLE_ID=${ROLE}" >> "$GITHUB_ENV"
+          echo "role=${ROLE}" >> "$GITHUB_OUTPUT"
+
+      - name: Claim the work lease (tokened NON-model step — the mutex before work)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The claim needs write auth; it is a NARROW git operation in its
+          # own step — the OpenCode session step below sees NO tokens.
+          bash .github/scripts/claim_task.sh claim "lane-${ROLE_ID}-cycle-${GITHUB_RUN_ID}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -89,33 +137,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
-
-      - name: Resolve lane from dispatch input or schedule (P1 fix - crons must not all collapse to audio)
-        env:
-          DISPATCHED_ROLE: ${{ github.event.inputs.role }}
-          SCHEDULE: ${{ github.event.schedule }}
-        run: |
-          # Blind-Critic round-1 fix: scheduled runs previously defaulted every
-          # lane to 'audio' (three phantom-parallel audio crons + three dead
-          # lanes). Map each cron expression to its lane explicitly.
-          if [ -n "${DISPATCHED_ROLE:-}" ] && [ "${DISPATCHED_ROLE}" != "" ]; then
-            ROLE="${DISPATCHED_ROLE}"
-          else
-            case "${SCHEDULE:-}" in
-              "13 1/6 * * *") ROLE="audio";;
-              "37 2/6 * * *") ROLE="ui-core";;
-              "53 4/6 * * *") ROLE="ui-ai";;
-              "19 5/6 * * *") ROLE="db-search";;
-              "7 3/6 * * *") ROLE="integration";;
-              "") ROLE="audio";;
-              *)
-                # Blind-Critic round-3: an unmapped schedule previously fell
-                # back silently to audio — dead lanes + audio collisions.
-                echo "::error::schedule '${SCHEDULE}' has no lane mapping — add it to this case block (fail-closed, no silent default)"; exit 2;;
-            esac
-          fi
-          echo "resolved lane: ${ROLE} (dispatched='${DISPATCHED_ROLE:-}', schedule='${SCHEDULE:-}')"
-          echo "ROLE_ID=${ROLE}" >> "$GITHUB_ENV"
 
       - name: Install OpenCode v2 CLI
         run: |
@@ -135,13 +156,11 @@ jobs:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
       - name: Run Gen-3.5 lane worker session (NO credentials in the model env)
-        # Blind-Critic round-5 (P1): NOTHING privileged is exported into the
-        # step that launches the OpenCode session. Engine contract (migration
-        # guide): run_worker.sh MUST additionally scrub its inherited
-        # environment (unset GH_* *_TOKEN) immediately before spawning
-        # opencode — defense in depth for engine code outside this drop-in.
+        # Engine contract: run_worker.sh --session-only runs the OpenCode
+        # session on the claimed lane and leaves the working tree. It must
+        # scrub any inherited *_TOKEN/GH_* env before spawning opencode.
         env:
-          ROLE_ID: ${{ env.ROLE_ID || 'audio' }}
+          ROLE_ID: ${{ env.ROLE_ID }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
           CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
@@ -153,22 +172,89 @@ jobs:
           SOE_MAX_INFLIGHT: '16'
         run: |
           bash .github/scripts/workflow_lint.sh
-          env -u GH_TOKEN -u CHAIN_DISPATCH_TOKEN -u GITHUB_TOKEN bash .github/scripts/run_worker.sh --session-only
+          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_worker.sh --session-only
 
-      - name: Post-session privileged publish phase (tokens live HERE only)
-        # Blind-Critic round-6 (P1): the echo-only placeholder was a hollow
-        # step. Engine contract (migration guide patch order): run_worker.sh
-        # splits SESSION phase (--session-only, tokenless env) from PUBLISH
-        # phase (--publish-only) — publication, issue/telemetry API calls,
-        # and chain dispatch run HERE, after the model session has exited.
-        if: ${{ !cancelled() }}
+      - name: Export session patch (DATA only)
+        run: |
+          # The session job's ONLY lasting output besides telemetry: the
+          # staged binary diff against the immutable base (new files included).
+          git add -A
+          git diff --cached --binary "${{ steps.base.outputs.base_sha }}" > /tmp/session-patch.patch
+          echo "session patch: $(wc -l < /tmp/session-patch.patch) lines"
+
+      - name: Upload session patch + telemetry sidecar
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          retention-days: 3
+          path: |
+            /tmp/session-patch.patch
+            /tmp/telemetry-*.json
+          if-no-files-found: warn
+
+  gate-and-publish:
+    needs: session
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASE_SHA: ${{ needs.session.outputs.base_sha }}
+    steps:
+      - name: Download the session patch (DATA)
+        uses: actions/download-artifact@v4
+        with:
+          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: /tmp/session-in
+
+      - name: Fresh checkout (TRUSTED scripts)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Apply session patch (immutable-base verification)
+        run: |
+          set -euo pipefail
+          BASE="${BASE_SHA:?BASE_SHA missing — refusing to publish without the immutable base}"
+          CURRENT="$(git rev-parse HEAD)"
+          if [ "$CURRENT" != "$BASE" ]; then
+            echo "::error::integration ref moved during the session job ($BASE -> $CURRENT) — re-run instead of publishing onto a moved base"
+            exit 1
+          fi
+          if [ ! -f /tmp/session-in/session-patch.patch ]; then
+            echo "::error::no session patch artifact — the session job failed before producing work; nothing to publish"
+            exit 1
+          fi
+          git apply --check /tmp/session-in/session-patch.patch
+          git apply /tmp/session-in/session-patch.patch
+          git add -A
+          echo "patched tree ready for the trusted gate"
+
+      - name: Reject .github riders (trusted surface)
+        run: |
+          set -euo pipefail
+          RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github)"
+          if [ -n "$RIDERS" ]; then
+            echo "::error::session work carries .github changes (trusted surface) — rejected"
+            echo "$RIDERS"
+            exit 1
+          fi
+
+      - name: Lane gate + publish + telemetry (TRUSTED job holds the tokens)
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+          PUBLISH_PHASE: '1'
+          ROLE_ID: ${{ needs.session.outputs.role_id || 'audio' }}
         run: |
+          # Engine contract: run_worker.sh --publish-only runs the lane gradle
+          # gate on this patched tree, publishes with --force-with-lease onto
+          # the lane branch, writes telemetry, dispatches the chain, and
+          # RELEASES the lease on green.
           bash .github/scripts/run_worker.sh --publish-only
 
-      - name: Upload worker telemetry sidecar + lane logs
+      - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()
         uses: actions/upload-artifact@v4
         with:

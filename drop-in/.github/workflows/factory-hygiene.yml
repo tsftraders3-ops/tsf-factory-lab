@@ -53,6 +53,7 @@ jobs:
         run: bash .github/scripts/workflow_lint.sh
 
       - name: Dispatchability heartbeat (deduped, non-starving)
+        if: ${{ !cancelled() }}   # lint failure must not skip the registration check (round-8)
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED: ${{ github.event.inputs.expected_workflows || '.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml' }}

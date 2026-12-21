@@ -90,15 +90,18 @@ for cron in schedules:
         for part in fields[idx].split(","):
             # Blind-Critic round-7: full part grammar base[-end][/step],
             # every bound AND the step validated.
-            if not re.fullmatch(r"\*|\d+(?:-\d+)?(?:/\d+)?", part):
+            if not re.fullmatch(r"(?:\*|\d+(?:-\d+)?)(?:/\d+)?", part):
                 print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} malformed: '{part}'")
                 sys.exit(1)
             if part == "*":
                 continue
             base_step = part.split("/")
-            if len(base_step) == 2 and int(base_step[1]) < 1:
-                print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} step < 1: '{part}'")
-                sys.exit(1)
+            if len(base_step) == 2:
+                if int(base_step[1]) < 1:
+                    print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} step < 1: '{part}'")
+                    sys.exit(1)
+                if base_step[0] == "*":
+                    continue  # */N is valid for any N >= 1
             bounds = base_step[0].split("-")
             v1 = int(bounds[0]); v2 = int(bounds[-1])
             if not (lo <= v1 <= hi) or not (lo <= v2 <= hi) or v1 > v2:

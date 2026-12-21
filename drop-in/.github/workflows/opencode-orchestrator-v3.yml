@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 165
     outputs:
-      merge_base_sha: ${{ steps.export.outputs.base_sha }}
+      merge_base_sha: ${{ steps.base.outputs.base_sha }}
     steps:
       - name: Checkout native integration branch (disposable, no persisted creds)
         uses: actions/checkout@v4
@@ -126,6 +126,7 @@ jobs:
 
       - name: Export merge-train patch + base (DATA only)
         id: export
+        if: ${{ !cancelled() }}   # round-8: a failed session step (honest free-limit exit) still exports whatever work IS present
         run: |
           # The merge job's ONLY lasting output: a patch artifact + the base
           # SHA recorded BEFORE the untrusted session ran (Blind-Critic

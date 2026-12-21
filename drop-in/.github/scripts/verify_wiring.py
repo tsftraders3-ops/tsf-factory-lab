@@ -349,21 +349,23 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             # return@label, in, &&, ||) all qualify. ';' and '}' do NOT.
             # (Dead stored constructions remain the documented textual floor —
             # module docstring — policed by the runtime smoke.)
+            # Blind-Critic round-8: a strict value-context whitelist (a
+            # blacklist let `if(x){ TsfStore(kv) }` and bare function-body
+            # constructions pass). Qualifying contexts: assignment (=),
+            # argument/paren/lambda-argument ( , ( ), named-arg comma, type
+            # position (:), branch arm (->), dot-chain (.), return incl.
+            # return@label, else/&&/|| operator arms, `in`/`is`/`as`. A `{`,
+            # `;`, `}` boundary or file start does NOT qualify.
             used = False
             for m2 in re.finditer(rf"\b{sym}\s*\(", code_no_imports):
                 prev = code_no_imports[: m2.start()].rstrip()
                 if not prev:
-                    continue  # file start = statement position
-                tail_word = re.search(r"[A-Za-z@&|]+\s*$", prev)
-                if prev[-1:] in (";", "}"):
-                    continue  # statement boundary — dead construction
-                if prev[-1:] in ("=", "(", ",", ":", "{", ">", ".", "!", "<", "|", "&", ")"):
+                    continue
+                if prev[-1:] in ("=", "(", ",", ":", ">", "."):
                     used = True
                     break
-                if tail_word and tail_word.group(0).strip() in ("else", "in", "is", "as", "return@main"):
-                    used = True
-                    break
-                if re.search(r"return@\w+\s*$", prev) or re.search(r"(&&|\|\|)\s*$", prev):
+                if re.search(r"return@\w+\s*$", prev) or re.search(r"(&&|\|\|)\s*$", prev) \
+                        or re.search(r"(\belse|\bin|\bis|\bas)\s*$", prev):
                     used = True
                     break
         elif mode == "call":
@@ -711,6 +713,16 @@ class SelfTest(unittest.TestCase):
                 {"file": str(target), "symbol": "OnlyTsf", "usage": "construction"}]}
             self.assertEqual(len(check_required_bindings(contract2, repo_root=str(Path(td)))), 1,
                              "template-only construction must not satisfy a binding")
+            # bare statement constructions (round-8): function-body and
+            # if-block discard constructions must NOT satisfy:
+            target.write_text('fun f() { TsfStore(kv) }\n', encoding="utf-8")
+            contract3 = {"required_bindings": [
+                {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+            self.assertEqual(len(check_required_bindings(contract3, repo_root=str(Path(td)))), 1,
+                             "bare function-body construction must not satisfy")
+            target.write_text('if (x) { TsfStore(kv) }\n', encoding="utf-8")
+            self.assertEqual(len(check_required_bindings(contract3, repo_root=str(Path(td)))), 1,
+                             "if-block construction must not satisfy")
 
     def test_design_choice_demo_compound_is_flagged(self):
         # DESIGN (documented, not accidental): a compound identifier with a

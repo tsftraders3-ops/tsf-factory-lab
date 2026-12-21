@@ -34,8 +34,11 @@ for ref in "${WIPS[@]}"; do
   else
     echo "::warning::age unreadable for $ref — skipping (fail-closed)"; continue
   fi
-  if [ "$merged" -eq 1 ] || [ "$stale" -eq 1 ]; then
-    why="merged"; [ "$stale" -eq 1 ] && [ "$merged" -ne 1 ] && why="stale(${age_days}d)"
+  # Round-8: unmerged-but-stale branches are deleted ONLY with the explicit
+  # PRUNE_STALE_UNMERGED=1 opt-in — age alone does not prove abandonment
+  # (open P0 issues reference wip branches as the recovery path).
+  if [ "$merged" -eq 1 ] || { [ "$stale" -eq 1 ] && [ "${PRUNE_STALE_UNMERGED:-0}" = "1" ]; }; then
+    why="merged"; [ "$stale" -eq 1 ] && [ "$merged" -ne 1 ] && why="stale(${age_days}d,opt-in)"
     # expected-value delete: only if the remote tip is still the SHA we judged.
     if git push origin --force-with-lease="refs/heads/${ref#refs/heads/}:$sha" --delete "$ref" >/dev/null 2>&1; then
       echo "PRUNED ${ref} (${why}, tip $sha)"
