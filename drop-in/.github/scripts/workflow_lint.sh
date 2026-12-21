@@ -75,7 +75,11 @@ for name, job in jobs.items():
 # with range checks; * / , - and numeric values only.
 schedules = []
 if isinstance(triggers, dict) and isinstance(triggers.get("schedule"), list):
-    schedules = [s.get("cron", "") for s in triggers["schedule"] if isinstance(s, dict)]
+    for s in triggers["schedule"]:
+        if not isinstance(s, dict) or "cron" not in s:
+            print(f"LINT-FAIL {path}: schedule entry is not a mapping with a 'cron' key: {s!r}")
+            sys.exit(1)
+        schedules.append(s.get("cron", ""))
 RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
 for cron in schedules:
     fields = cron.split()
@@ -84,14 +88,21 @@ for cron in schedules:
         sys.exit(1)
     for idx, (lo, hi) in enumerate(RANGES):
         for part in fields[idx].split(","):
-            for num in re.findall(r"^\d+|^\d+-\d+", part):
-                a = num.split("-")
-                v1 = int(a[0]); v2 = int(a[-1])
-                if not (lo <= v1 <= hi) or not (lo <= v2 <= hi) or v1 > v2:
-                    print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} out of range ({lo}-{hi}): '{part}'")
-                    sys.exit(1)
-            if not re.match(r"^[\d*/,-]+$", part):
+            # Blind-Critic round-7: full part grammar base[-end][/step],
+            # every bound AND the step validated.
+            if not re.fullmatch(r"\*|\d+(?:-\d+)?(?:/\d+)?", part):
                 print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} malformed: '{part}'")
+                sys.exit(1)
+            if part == "*":
+                continue
+            base_step = part.split("/")
+            if len(base_step) == 2 and int(base_step[1]) < 1:
+                print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} step < 1: '{part}'")
+                sys.exit(1)
+            bounds = base_step[0].split("-")
+            v1 = int(bounds[0]); v2 = int(bounds[-1])
+            if not (lo <= v1 <= hi) or not (lo <= v2 <= hi) or v1 > v2:
+                print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} out of range ({lo}-{hi}): '{part}'")
                 sys.exit(1)
 # runs-on must be non-empty; every step must have run or uses
 for name, job in jobs.items():

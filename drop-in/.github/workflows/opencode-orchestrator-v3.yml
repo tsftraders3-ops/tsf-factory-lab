@@ -68,6 +68,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Record the immutable checkout SHA (BEFORE the untrusted session runs)
+        id: base
+        run: echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -124,11 +128,13 @@ jobs:
         id: export
         run: |
           # The merge job's ONLY lasting output: a patch artifact + the base
-          # SHA. Base = the integration ref as it was at checkout (immutable
-          # SHA recorded here; the gate job re-verifies against it).
-          BASE_SHA="$(git rev-parse HEAD)"
-          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
-          git diff "$BASE_SHA" > /tmp/merge-train.patch
+          # SHA recorded BEFORE the untrusted session ran (Blind-Critic
+          # round-7: post-session HEAD would miss committed work; an unstaged
+          # diff would miss new files). Stage everything and emit the FULL
+          # binary diff against the immutable base.
+          BASE_SHA="${{ steps.base.outputs.base_sha }}"
+          git add -A
+          git diff --cached --binary "$BASE_SHA" > /tmp/merge-train.patch
           echo "merge-train patch: $(wc -l < /tmp/merge-train.patch) lines vs $BASE_SHA"
 
       - name: Upload merge-train patch (the only artifact from the untrusted runner)
@@ -160,27 +166,40 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Apply the merge-train patch (with base verification)
+      - name: Snapshot the PRISTINE trusted scripts (before any patch application)
+        run: |
+          # Blind-Critic round-7 (P0): every script this job later executes —
+          # including the if:always() telemetry steps — comes from THIS
+          # pristine origin snapshot, so a patched-tree script can never run
+          # with a token in this job, even on a failed gate.
+          rm -rf /tmp/pristine-github
+          cp -r .github /tmp/pristine-github
+          find /tmp/pristine-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Apply the merge-train patch (with immutable-base verification)
         run: |
           set -euo pipefail
+          BASE_SHA="${MERGE_BASE_SHA:?MERGE_BASE_SHA missing — refusing to publish without the immutable base}"
           CURRENT="$(git rev-parse HEAD)"
-          if [ "$CURRENT" != "${MERGE_BASE_SHA:-$CURRENT}" ]; then
-            echo "::error::integration ref moved during the merge job ($MERGE_BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
+          if [ "$CURRENT" != "$BASE_SHA" ]; then
+            echo "::error::integration ref moved during the merge job ($BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
             exit 1
           fi
           git apply --check /tmp/train-in/merge-train.patch
           git apply /tmp/train-in/merge-train.patch
+          git add -A
           echo "patched tree ready for the trusted gate"
 
-      - name: Reject .github riders (contract/scripts/workflows are trusted surface)
+      - name: Reject .github riders (destination-aware, trusted surface)
         run: |
           set -euo pipefail
-          # Any .github/ change inside the train patch is rejected outright:
-          # the trusted scripts, contract, and workflows may only change
-          # through their own review path, never riding a merge train.
-          if grep -qE '^diff --git a/\.github/' /tmp/train-in/merge-train.patch; then
+          # Blind-Critic round-7: text-grepping the patch misses renames INTO
+          # .github and quoted paths. Plumbing-grade check: the staged tree
+          # is diffed against the immutable base by NAME on both sides.
+          RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github)"
+          if [ -n "$RIDERS" ]; then
             echo "::error::merge train carries .github changes (trusted surface) — rejected before publish"
-            grep -E '^diff --git a/\.github/' /tmp/train-in/merge-train.patch
+            echo "$RIDERS"
             exit 1
           fi
 
@@ -225,7 +244,7 @@ jobs:
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 10 worker runs'
-          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
+          python3 /tmp/pristine-github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 
       - name: Persist ledger delta to the telemetry branch
         if: always()
@@ -238,7 +257,7 @@ jobs:
             exit 0
           fi
           cp telemetry/ledger.jsonl /tmp/folded-ledger.jsonl
-          git config -f /tmp/creds.helper "" 2>/dev/null || true
+          rm -f telemetry/ledger.jsonl   # BEFORE checkout-B: the untracked ledger would abort the checkout (round-7)
           git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || true
           git config user.name "tsf-opencode-bot" || true
           git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
@@ -247,7 +266,6 @@ jobs:
           else
             git checkout -q -B telemetry-persist
           fi
-          rm -f telemetry/ledger.jsonl
           mkdir -p telemetry
           cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl
           git add telemetry/ledger.jsonl

@@ -339,18 +339,31 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
         mode = binding.get("usage", "mention")
         sym = re.escape(symbol)
         if mode == "construction":
-            # Blind-Critic round-6: VALUE CONTEXT accepts the full set of
-            # Kotlin expression positions: assignment (=), argument/paren,
-            # named-arg (,), type position (:), lambda-start ({, from lazy {}),
-            # branch arm (>, from ->), and return incl. return@label — while
-            # statement boundaries (; } and file start) do NOT qualify. (A
-            # dead stored construction remains a documented textual floor —
-            # see the module docstring — policed by the runtime smoke.)
+            # Blind-Critic round-7: value-context detection, inverted form —
+            # a construction qualifies UNLESS it sits at a STATEMENT
+            # boundary (a constructor call as a bare expression statement is
+            # dead code in Kotlin). Continuation across newlines is resolved
+            # by looking at the last non-space character (possibly on an
+            # earlier line) and the tail word: '=', '(', ',', ':', '{', '>',
+            # '.', '!', '<' (generics), '|', '&', word contexts (else,
+            # return@label, in, &&, ||) all qualify. ';' and '}' do NOT.
+            # (Dead stored constructions remain the documented textual floor —
+            # module docstring — policed by the runtime smoke.)
             used = False
             for m2 in re.finditer(rf"\b{sym}\s*\(", code_no_imports):
                 prev = code_no_imports[: m2.start()].rstrip()
-                if (prev[-1:] in ("=", "(", ",", ":", "{", ">") or not prev
-                        or prev.endswith("return") or re.search(r"return@\w+\s*$", prev)):
+                if not prev:
+                    continue  # file start = statement position
+                tail_word = re.search(r"[A-Za-z@&|]+\s*$", prev)
+                if prev[-1:] in (";", "}"):
+                    continue  # statement boundary — dead construction
+                if prev[-1:] in ("=", "(", ",", ":", "{", ">", ".", "!", "<", "|", "&", ")"):
+                    used = True
+                    break
+                if tail_word and tail_word.group(0).strip() in ("else", "in", "is", "as", "return@main"):
+                    used = True
+                    break
+                if re.search(r"return@\w+\s*$", prev) or re.search(r"(&&|\|\|)\s*$", prev):
                     used = True
                     break
         elif mode == "call":
@@ -680,6 +693,10 @@ class SelfTest(unittest.TestCase):
                 "  val b = when (x) { 1 -> TsfStore(kv) else -> other }\n"
                 "  val c = if (x) TsfStore(kv) else other\n"
                 "  fun d() = run { return@run TsfStore(kv) }\n"
+                "  val e = cond else TsfStore(kv)\n"
+                "  val f = flag && TsfStore(kv)\n"
+                "  val g = Outer.TsfStore(kv)\n"
+                "  val h: List<TsfStore<Int>> = listOf()\n"
                 "  val s = \"display ${TsfStore(kv)}\"\n"   # template = display, NOT a binding
                 "}", encoding="utf-8")
             contract = {"required_bindings": [
