@@ -29,10 +29,12 @@ LOCAL_PREFIX="refs/factory-lease-local"
 TTL_MINUTES="${CLAIM_TTL_MINUTES:-220}"
 # Round-12 (P3): a non-numeric TTL made the age comparison silently false —
 # every lease held forever, sweeps never reclaiming anything.
-case "$TTL_MINUTES" in ''|*[!0-9]*|0|00|000)
+# Round-14/15 (P3): numeric, and NOT all-zeros ("00"/"0000"... would make
+# every lease sweepable at age >= 1 minute).
+if ! printf '%s' "$TTL_MINUTES" | grep -qE '^[0-9]+$' || printf '%s' "$TTL_MINUTES" | grep -qE '^0+$'; then
   echo "usage: CLAIM_TTL_MINUTES must be a positive integer (got '$TTL_MINUTES')" >&2
-  exit 2 ;;
-esac
+  exit 2
+fi
 
 cmd="${1:-}"
 task="${2:-}"
@@ -178,6 +180,14 @@ do_claim() {
   # returns 2 before any session starts. The lease commit's identity is
   # therefore explicit env, scoped to THIS invocation only.
   NONCE="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+  # Round-15 (P2): if BOTH entropy sources fail, the empty nonce makes two
+  # same-second claimants mint IDENTICAL lease commits — and git reports
+  # "Everything up-to-date" rc 0 for the loser, so BOTH believe they hold
+  # the lease. A non-UUID nonce fails the claim loudly.
+  if ! printf '%s' "$NONCE" | grep -qE '^[0-9a-fA-F][0-9a-fA-F-]{7,35}$'; then
+    echo "claim: nonce source unavailable (got '$NONCE') — refusing to mint a colliding lease" >&2
+    return 2
+  fi
   # Round-14 (P3): the lease message stores sha256(NONCE) — the RAW nonce
   # exists only in this process's stdout (the rightful caller captures it);
   # repo readers who fetch the lease see only the hash.

@@ -129,8 +129,12 @@ def _row_key(row: dict) -> str | None:
         return str(v)
 
     identity = "|".join(_s(k) for k in ("run_id", "role", "lane", "model"))
+    # Round-15 (P2): enrich-added diagnostics (ts_quarantined) are excluded
+    # from the fingerprint — a quarantined sidecar row's key must equal its
+    # stored copies' keys or every re-fold cycle appends a duplicate.
     fingerprint = hashlib.sha256(json.dumps(
-        {k: v for k, v in sorted(canon.items()) if k not in ("ts", "run_id", "role", "lane", "model")},
+        {k: v for k, v in sorted(canon.items())
+         if k not in ("ts", "run_id", "role", "lane", "model", "ts_quarantined")},
         sort_keys=True).encode()).hexdigest()[:16]
     return f"{identity}|{fingerprint}"
 
@@ -202,7 +206,10 @@ def _load_rows(days: int) -> list[dict]:
         rows.append(enrich(row))
     def _ts(r):
         return _row_epoch(r)
-    return [r for r in rows if _ts(r) >= cutoff]
+    # Round-15 (P1): ts-QUARANTINED rows (far-future/unparseable) are
+    # excluded — a far-future epoch trivially passes the cutoff and sorts
+    # newest-first, poisoning the smoke streak it was flagged to protect.
+    return [r for r in rows if not r.get("ts_quarantined") and _ts(r) >= cutoff]
 
 
 def _safe_float(v, default=None):

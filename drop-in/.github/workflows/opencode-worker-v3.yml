@@ -203,22 +203,6 @@ jobs:
           echo "session_started=1" >> "$GITHUB_OUTPUT"
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_worker.sh --session-only
 
-      - name: Release the lease on pre-publish failure (fail-closed hygiene)
-        # Round-11 (P2): a session-step failure orphaned the lane lease for
-        # the full 220-min TTL. Release it here (own-run ownership path) so
-        # the next cycle is not blocked. On GREEN the publish job's engine
-        # step releases it — both paths are idempotent.
-        if: ${{ failure() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="${AUTH}"
-          unset AUTH
-          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID}" || true
-
       - name: Export session patch (DATA only — scout harness excluded)
         if: ${{ !cancelled() }}
         run: |
@@ -323,10 +307,10 @@ jobs:
           # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
           # FileFinder prefers them over source modules; the --binary patch
           # format can carry them.
-          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' '*.pyc' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)"          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
-          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
@@ -418,10 +402,10 @@ jobs:
           # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
           # FileFinder prefers them over source modules; the --binary patch
           # format can carry them.
-          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' '*.pyc' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)"          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
-          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
@@ -445,22 +429,6 @@ jobs:
           # Round-10 (P0): the engine script runs from the PRISTINE snapshot.
           bash /tmp/pristine-github/scripts/run_worker.sh --publish-only
 
-      - name: Release the lease on publish failure (fail-closed hygiene)
-        # Round-12 (P2): gate OR publish failure orphaned the lane lease
-        # for the 220-min TTL. Release it here (own-run ownership path).
-        # Covers the gate-failure case too: this job runs on !cancelled
-        # whenever the gate concluded (success or failure).
-        if: ${{ !cancelled() && needs.gate.result != 'success' || failure() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="${AUTH}"
-          unset AUTH
-          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID:-${{ needs.session.outputs.role_id }}}" || true
-
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()
         uses: actions/upload-artifact@v4
@@ -474,13 +442,14 @@ jobs:
           if-no-files-found: ignore
 
   lease-cleanup:
-    # Round-13 (P2): a successful session followed by a FAILED gate or
-    # publish orphaned the stable lane-<role> lease for the full 220-min
-    # TTL — the publish job's release step never runs when the gate fails
-    # (the job is skipped). This cleanup job runs whenever the gate or
-    # publish job FAILED and performs the ownership-checked release.
+    # Round-13 (P2) + round-15 (P0): ANY failed job (session/gate/publish)
+    # orphaned the stable lane-<role> lease for the full 220-min TTL. This
+    # cleanup job runs on a FRESH runner with a TRUSTED checkout whenever
+    # any of them failed — the old session-job release step executed a
+    # session-writable claim_task.sh WITH a token (P0); the publish-side
+    # release duplicated it on a possibly-rider-rejected worktree.
     needs: [session, gate, publish]
-    if: ${{ always() && !cancelled() && (needs.gate.result == 'failure' || needs.publish.result == 'failure') && needs.session.outputs.session_started == '1' }}
+    if: ${{ always() && !cancelled() && (needs.session.result == 'failure' || needs.gate.result == 'failure' || needs.publish.result == 'failure') && needs.session.outputs.session_started == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -36,16 +36,16 @@ echo "wip branches found: ${#WIPS[@]}"
 for ref in "${WIPS[@]}"; do
   [ -n "$ref" ] || continue
   sha="$(git ls-remote origin "$ref" | awk '{print $1}')"
-  [ -n "$sha" ] || { echo "::warning::cannot read tip of $ref — skipping (fail-closed)"; continue; }
+  [ -n "$sha" ] || { echo "::warning::cannot read tip of $ref — skipping (fail-closed)" >&2; rc=1; continue; }
   git fetch -q origin "+${ref}:${ref#refs/heads/}" 2>/dev/null || true
   merged=0; stale=0; age_days="UNKNOWN"
   if git merge-base --is-ancestor "$sha" "origin/${INTEGRATION}" 2>/dev/null; then merged=1; fi
-  ct="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo "::warning::age unreadable for $ref — skipping (fail-closed)"; continue; }
+  ct="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo "::warning::age unreadable for $ref — skipping (fail-closed)" >&2; rc=1; continue; }
   if [ -n "$ct" ] && [ "$ct" -gt 0 ] 2>/dev/null; then
     age_days=$(( ( $(date +%s) - ct ) / 86400 ))
     [ "$age_days" -ge "$PRUNE_TTL_DAYS" ] && stale=1
   else
-    echo "::warning::age unreadable for $ref — skipping (fail-closed)"; continue
+    echo "::warning::age unreadable for $ref — skipping (fail-closed)" >&2; rc=1; continue
   fi
   # Round-8: unmerged-but-stale branches are deleted ONLY with the explicit
   # PRUNE_STALE_UNMERGED=1 opt-in — age alone does not prove abandonment

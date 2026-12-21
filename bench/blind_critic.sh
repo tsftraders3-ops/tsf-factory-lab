@@ -29,7 +29,7 @@ CRITIC_FILES=(
   drop-in/.github/prompts/integration_lane.md
   drop-in/.github/prompts/tester_qa_v3.md
   drop-in/native/app/src/androidTest/kotlin/com/tsf/music/smoke/SmokeStartupTest.kt
-  drop-in/native/app/src/test/kotlin/com/tsf/music/ScreenWiringSemanticsPatternTest.kt
+  docs/AGENT1_MIGRATION_GUIDE.md
   bench/e4c_driver.sh
   bench/e4c_parse.py
 )

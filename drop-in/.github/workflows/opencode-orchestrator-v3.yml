@@ -244,8 +244,8 @@ jobs:
           # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
           # FileFinder prefers them over source modules; the --binary patch
           # format can carry them.
-          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)          # Round-12 (P2): package-form shadow modules (yaml/__init__.py, sitecustomize/).
-          SHADOW_PKG="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
+          SHADOW_BIN="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- '*.so' '*.pyd' '*.pyc' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)"          # Round-12 (P2): package-form shadow modules (yaml/__init__.py, sitecustomize/).
+          SHADOW_PKG="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected before publish"
@@ -326,7 +326,8 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_PKG="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
+          SHADOW_BIN="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- '*.so' '*.pyd' '*.pyc' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected at publish"
@@ -455,7 +456,11 @@ jobs:
           # telemetry push previously lost the orchestrator's own row FOREVER
           # (no later cycle ever re-downloaded it). The last 10 orchestrator
           # runs' ledger artifacts re-fold with dedup.
-          for run in $(gh run list --workflow opencode-orchestrator-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
+          ORCH_RUNS="$(gh run list --workflow opencode-orchestrator-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null)" || {
+            echo "::error::orchestrator-run listing failed (gh transport) — the fold would be silently incomplete" >&2
+            exit 1
+          }
+          for run in $ORCH_RUNS; do
             gh run download "$run" --pattern "orchestrator-ledger-*" --dir "/tmp/telemetry-in/orch-$run" 2>/dev/null || true
           done
           # Round-13 (P2): downloaded orchestrator-ledger artifacts are
@@ -463,7 +468,13 @@ jobs:
           # JSON-array sidecar (bad lines tolerated/skipped) BEFORE the fold.
           for f in /tmp/telemetry-in/orch-*/ledger.jsonl; do
             [ -f "$f" ] || continue
+            # Round-15 (P2): per-line tolerant conversion — a NON-EMPTY
+            # ledger that converts to zero rows is a loud warning, not a
+            # silent empty sidecar.
             python3 -c 'import json,sys;rows=[r for r in (json.loads(l) for l in open(sys.argv[1],encoding="utf-8",errors="ignore") if l.strip()) if isinstance(r,dict)];print(json.dumps(rows))' "$f" > "${f%.jsonl}.json" 2>/dev/null || rm -f "$f"
+            if [ -s "$f" ] && [ -s "${f%.jsonl}.json" ] && [ "$(wc -c < "${f%.jsonl}.json")" -le 3 ]; then
+              echo "::warning::orchestrator ledger $f converted to ZERO rows (all lines unparseable)" >&2
+            fi
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no sidecars found in the last 10 worker runs (and no orchestrator row this cycle)'

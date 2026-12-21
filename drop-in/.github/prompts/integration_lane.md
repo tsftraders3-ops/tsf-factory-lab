@@ -24,7 +24,9 @@ via the subagent tool. Integration work is exactly where it pays:
 - **Test-output verification**: hand it Gradle/verify_wiring output for exact
   failure lines.
 The scout is READ-ONLY: every edit and every wiring decision is YOURS. If the
-scout hits `provider.free-limit`, continue solo and record the event in the
+scout hits `provider.free-limit`, switch to the `scout-fallback` sub-agent
+(config `.opencode/agent/scout-fallback.md`, hy4-flash-free) and keep
+delegating; if BOTH scouts are dead, continue solo and record the event in the
 handoff.
 
 If the `scout` sub-agent itself hits `provider.free-limit`, switch to the

@@ -391,19 +391,18 @@ def load_contract(path: Path = CONTRACT_PATH) -> dict:
     # Round-13 (P3): directory entries must end with "/" — a truncated
     # entry ("native/feature/core/src/test") also allow-listed a sibling
     # testdata/ tree via raw startswith. Component-boundary matching only.
-    bad = [x for x in ap if "/" in x and not x.endswith("/")]
-    # Round-14 (P3): single-component entries ("native") raw-prefix-match the
-    # WHOLE tree — entries need at least two components + trailing slash
-    # (directories) or be exact file paths.
-    single = [x for x in ap if "/" not in x]
-    if single:
+    # Round-14/15 (P3): directory entries need at least TWO components and
+    # a trailing slash — "native" (round-14) and "native/" (round-15) both
+    # raw-prefix allow-list an entire tree; single files stay allowed.
+    dirlike = [x for x in ap if x.endswith("/")]
+    too_short = [x for x in dirlike if len([c for c in x.rstrip("/").split("/") if c]) < 2]
+    no_slash = [x for x in ap if "/" in x and not x.endswith("/")]
+    problems = too_short + no_slash
+    if problems:
         raise ValueError(
-            f"allow_paths entries must be multi-component directory paths with a trailing '/': {single} "
-            f"(a single component raw-prefix allow-lists an entire tree)")
-    if bad:
-        raise ValueError(
-            f"allow_paths directory entries must end with '/': {bad} "
-            f"(raw-prefix matching would over-allow siblings)")
+            f"allow_paths entries invalid: {problems} — directory entries need "
+            f">=2 path components and a trailing '/' (raw-prefix matching "
+            f"over-allows otherwise)")
     return contract
 
 
@@ -529,10 +528,16 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             # binding — lookbehind guards the symbol against a preceding
             # dot/word, and `fun`-declaration candidates are excluded.
             used = False
-            for m3 in re.finditer(rf"(?<![.\w])\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports):
-                prefix = code_no_imports[max(0, m3.start() - 12): m3.start()]
-                if re.search(r"\bfun\s*$", prefix):
-                    continue  # a declaration, not an invocation
+            for m3 in re.finditer(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports):
+                prefix = code_no_imports[max(0, m3.start() - 40): m3.start()].rstrip()
+                if not prefix:
+                    continue
+                # Round-15 (P2): the PREVIOUS SIGNIFICANT CHARACTER decides —
+                # a dot (member call, even across lines/stripped comments)
+                # or a word char (declaration) rejects.
+                if prefix[-1] == "." or prefix[-1].isalnum() or prefix[-1] == "_" \
+                        or re.search(r"\bfun\s*$", prefix[-12:]):
+                    continue  # member call / declaration, not an invocation
                 used = True
                 break
             if not used:
@@ -641,6 +646,23 @@ def _chain_value_context(tokens: list, idx: int) -> int:
     return _block_value_context(tokens, k)
 
 
+def _enclosing_block_context(tokens: list, idx: int) -> int:
+    """Round-15 (P1): the context of the innermost `{`-block enclosing
+    position idx — return@label statements inherit their lambda's context."""
+    depth = 0
+    j = idx
+    while j >= 0:
+        t = tokens[j]
+        if t == "}":
+            depth += 1
+        elif t == "{":
+            if depth == 0:
+                return _block_value_context(tokens, j + 1)
+            depth -= 1
+        j -= 1
+    return 0
+
+
 def _controlling_kw_context(tokens: list, idx: int, keywords: tuple) -> int:
     """Round-13 (P1): scan backward from the arm keyword's position for its
     CONTROLLING if/when/else and evaluate the controller's own context —
@@ -672,6 +694,12 @@ def _block_value_context(tokens: list, idx: int) -> int:
         # previously passed (the local `else` token was blindly accepted,
         # letting a build-and-drop construction satisfy a binding).
         return _controlling_kw_context(tokens, idx - 1, ("if", "when", "else"))
+    if prev.startswith("return@"):
+        # Round-15 (P1): `return@label X()` inherits the enclosing LAMBDA's
+        # context — `fun f() { run { return@run X() } }` previously passed
+        # (the return@ token was accepted unconditionally). Find the
+        # enclosing block opener and evaluate ITS context.
+        return _enclosing_block_context(tokens, idx - 1)
     if prev in _VALUE_CONTEXT_PREV:
         return 1
     if prev.startswith("return@"):
@@ -711,6 +739,10 @@ def _block_value_context(tokens: list, idx: int) -> int:
             if j >= 1 and tokens[j - 1].isidentifier():
                 return _block_value_context(tokens, j - 1)
             return 0
+        if tok_k == "->":
+            # Round-15 (P1): a BRACED when-arm `when(x){ 1 -> { X() } }` —
+            # the block inherits the controlling when/if's context.
+            return _controlling_kw_context(tokens, k, ("when", "if", "else"))
         # case C — `{` directly preceded by a value token (lambda literal).
         return 1 if tok_k in _VALUE_CONTEXT_PREV or tok_k.startswith("return@") else 0
     if prev == ")":
@@ -780,6 +812,12 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
             enabled = child.get("{http://schemas.android.com/apk/res/android}enabled",
                                child.get("android:enabled", ""))
             if name and enabled != "false":
+                # Round-15 (P1): a RELATIVE subpackage declaration
+                # (.core.audio.PlaybackService) resolves against the
+                # namespace — the valid Android form previously
+                # false-failed the gate.
+                if name.startswith(".") and namespace:
+                    declared.add(namespace + name)
                 declared.add(name)
     missing = []
 
@@ -1499,6 +1537,34 @@ class SelfTest(unittest.TestCase):
             self.assertEqual(ctx("val c = if (x) TsfStore(kv) else y\n"), [])
             self.assertEqual(ctx("val w = when (x) { 1 -> TsfStore(kv) else -> o }\n"), [])
             self.assertNotEqual(ctx("fun f() { when (x) { 1 -> TsfStore(kv) } }\n"), [])
+
+    def test_classifier_return_at_and_braced_when_arms(self):
+        # Round-15 (P1): statement-position return@label and braced
+        # when-arms previously satisfied construction bindings.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            def ctx(body):
+                target = Path(td) / "C.kt"
+                target.write_text(body, encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                return check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertNotEqual(ctx("fun f() { run { return@run TsfStore(kv) } }\n"), [])
+            self.assertEqual(ctx("fun d() = run { return@run TsfStore(kv) }\n"), [])
+            self.assertNotEqual(ctx("fun f() { when(x) { 1 -> { TsfStore(kv) } } }\n"), [])
+            self.assertEqual(ctx("val w = when(x) { 1 -> { TsfStore(kv) } }\n"), [])
+
+    def test_manifest_relative_subpackage_declared_names(self):
+        # Round-15 (P1): `.core.audio.PlaybackService` (relative subpackage)
+        # is a valid Android declaration form — it previously false-failed.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "m.xml"
+            contract = {"required_manifest_services": ["PlaybackService"],
+                        "manifest_namespace": "com.tsf.music"}
+            mp.write_text('<manifest><application><service android:name=".core.audio.PlaybackService"/></application></manifest>',
+                          encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract), [])
 
     def test_call_mode_member_calls_and_declarations_rejected(self):
         # Round-13 (P2): x.Sym.init() and fun Sym.init() are not invocations.

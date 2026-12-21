@@ -167,8 +167,13 @@ jitter_sleep() {
 write_telemetry_sidecar() {
   # Args: path json_row
   local path="$1" row="$2"
-  mkdir -p "$(dirname "$path")"
-  printf '%s\n' "$row" > "$path"
+  mkdir -p "$(dirname "$path")" || { echo "::error::sidecar dir creation failed: $path" >&2; return 1; }
+  # Round-15 (P3): a failed write is a FAILURE — the unconditional success
+  # echo made an unwritable path look like an existing sidecar.
+  if ! printf '%s\n' "$row" > "$path"; then
+    echo "::error::telemetry sidecar write FAILED: $path" >&2
+    return 1
+  fi
   echo "telemetry sidecar written: $path"
 }
 

@@ -237,7 +237,19 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # re-writing 'done M000' inflated the evidence without bound.)
     # Round-12 (P2): canonical ID matching — the old ^done M[0-9]* accepted
     # fabricated non-canonical IDs (done M999) beyond the M000-M079 corpus.
-    ENTRIES="$(grep -E -o '^done M0[0-7][0-9]$' bench/worklog/PROGRESS.md 2>/dev/null | sort -u | wc -l)"; ENTRIES="${ENTRIES:-0}"
+    # Round-15 (P2): a 'done' id counts ONLY if its digest SECTION exists —
+    # done-lines without digests were counted as completed specs.
+    ENTRIES="$(python3 - <<'PYX'
+import re
+try:
+    done = set(re.findall(r'^done (M0[0-7][0-9])$', open('bench/worklog/PROGRESS.md').read(), re.M))
+    digest = open('bench/worklog/digest.md').read()
+    sections = set(re.findall(r'^#+ .*?(M0[0-7][0-9])', digest, re.M)) | set(re.findall(r'(M0[0-7][0-9])', digest))
+    print(len(done & sections))
+except Exception:
+    print(0)
+PYX
+)"; ENTRIES="${ENTRIES:-0}"
     ENTRIES=$(( ENTRIES - BASE_ENTRIES ))
     emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
     echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
@@ -285,6 +297,16 @@ if [ "$VARIANT" = "pool" ]; then
       > "$DIR/probe-switch.jsonl" 2> "$DIR/probe-switch.err"
     SRC=$?; S1="$(date +%s)"
     SM="$(parse_session "$DIR/probe-switch.jsonl")"
+    # Round-15 (P1): a probe-level parse failure / timeout is a FAILED leg —
+    # a truncated probe parsed to free_limit=0/tok_in=0 was previously
+    # indistinguishable from a live pool and the driver exited 0.
+    SPF="$(field "$SM" "1 if d.get('parse_failed') else 0")"; SPF="${SPF:-0}"
+    SEV="$(field "$SM" "d.get('events',0)")"; SEV="${SEV:-0}"
+    if [ "$SPF" = "1" ] || [ "$SRC" = "124" ] || [ "$SEV" = "0" ]; then
+      emit pool switch_probe_failed "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"parse_failed\":$SPF,\"events\":$SEV"
+      echo "POOL-B FAILED switch probe rc=$SRC parse_failed=$SPF events=$SEV — failing the leg"
+      exit 1
+    fi
     SFL="$(field "$SM" "1 if d.get('free_limited') else 0")"; SFL="${SFL:-0}"
     STIN="$(field "$SM" "(d.get('tokens') or {}).get('input',0)")"; STIN="${STIN:-0}"
     STOOLS="$(field "$SM" "d.get('tool_calls',0)")"; STOOLS="${STOOLS:-0}"
@@ -306,6 +328,14 @@ if [ "$VARIANT" = "pool" ]; then
       > "$DIR/probe-ctrl.jsonl" 2> "$DIR/probe-ctrl.err"
     CRC=$?; C1="$(date +%s)"
     CM="$(parse_session "$DIR/probe-ctrl.jsonl")"
+    # Round-15 (P1): same parse/timeout guard for the control probe.
+    CPF="$(field "$CM" "1 if d.get('parse_failed') else 0")"; CPF="${CPF:-0}"
+    CEV="$(field "$CM" "d.get('events',0)")"; CEV="${CEV:-0}"
+    if [ "$CPF" = "1" ] || [ "$CRC" = "124" ] || [ "$CEV" = "0" ]; then
+      emit pool control_probe_failed "\"model\":\"$MODEL\",\"rc\":$CRC,\"parse_failed\":$CPF,\"events\":$CEV"
+      echo "POOL-C FAILED control probe rc=$CRC parse_failed=$CPF events=$CEV — failing the leg"
+      exit 1
+    fi
     CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
     CTIN="$(field "$CM" "(d.get('tokens') or {}).get('input',0)")"; CTIN="${CTIN:-0}"
     emit pool control_sustained "\"model\":\"$MODEL\",\"rc\":$CRC,\"free_limit\":$CFL,\"tok_in\":$CTIN,\"turn_s\":$(( C1 - C0 ))"

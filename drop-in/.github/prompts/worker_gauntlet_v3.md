@@ -41,8 +41,8 @@ Delegation rules (hard):
   decision is YOURS. Never let it write, run, or decide.
 - Spawn it with ONE well-scoped request (all paths in one message), not a
   conversation; each report lands in your context — make the request worth it.
-- If the scout itself returns `provider.free-limit`, stop delegating and
-  continue solo; note the sub-agent quota event in your handoff (it is
+- If the scout itself returns `provider.free-limit`, switch to the
+  `scout-fallback` sub-agent (rule below); if BOTH scouts are dead, note the
   telemetry, not a failure to hide).
 
 If the `scout` sub-agent itself hits `provider.free-limit`, do NOT stop
