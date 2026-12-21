@@ -99,6 +99,27 @@ telemetry gains `rework_cost_min` + `invariant_delta_per_100k_tokens`.
    climbs).
    **Rollback: revert the single orchestrator commit; batching is internal.**
 
+## Phase R4b — REQUIRED engine patch: tokenless lane gate (round-9 P1)
+
+`run_worker.sh --publish-only` currently runs the lane Gradle gate on the
+patched tree WHILE `GH_TOKEN`/`CHAIN_DISPATCH_TOKEN` sit in its process env —
+patch-controlled `build.gradle.kts`/unit-test code executes with the tokens
+readable (exfiltration or a daemon left for later steps in the same job).
+The Gen-3.5 drop-in workflow now runs the build gate TOKENLESSLY (driven by
+`lanes.json build_command`) in a separate step BEFORE the tokened publish,
+and hands the engine:
+
+- `LANE_GATE_ALREADY_PASSED=1` — the engine MUST skip its own internal
+  Gradle run when this is set (the trusted workflow already gated the exact
+  same tree). Push/tag/dispatch/telemetry/lease-release proceed unchanged.
+- Independently, the engine must scrub `GH_TOKEN`/`GITHUB_TOKEN`/
+  `CHAIN_DISPATCH_TOKEN` from the environment of ANY Gradle subprocess it
+  still executes itself (defense in depth for unpatched code paths).
+
+Apply together with R4 (same engine commit is fine). **Rollback: unset the
+env in the workflow — the engine falls back to its own (tokened) gate run,
+which is the pre-patch behavior, not a broken one.**
+
 ## Phase R5 — Scale-out + strict allowlist (when telemetry says so)
 
 Preconditions: R1's ledger shows worker-queue utilization > 70% sustained

@@ -118,8 +118,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The claim needs write auth; it is a NARROW git operation in its
-          # own step — the OpenCode session step below sees NO tokens.
+          # Blind-Critic round-9 (P0): plain git does NOT consume GH_TOKEN
+          # (that is a gh-CLI variable) — the claim's ls-remote/fetch/push
+          # ran UNAUTHENTICATED and misreported auth failures as
+          # 'CLAIM_LOST concurrent winner'. Fix: per-STEP git auth via git's
+          # env-config (GIT_CONFIG_*), scoped to THIS step's shell only —
+          # nothing is written to the runner's global gitconfig, so the
+          # untrusted session step below still sees NO credentials.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="${AUTH}"
+          unset AUTH
           bash .github/scripts/claim_task.sh claim "lane-${ROLE_ID}-cycle-${GITHUB_RUN_ID}"
 
       - name: Set up JDK 17
@@ -174,13 +184,20 @@ jobs:
           bash .github/scripts/workflow_lint.sh
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_worker.sh --session-only
 
-      - name: Export session patch (DATA only)
+      - name: Export session patch (DATA only — scout harness excluded)
+        if: ${{ !cancelled() }}
         run: |
-          # The session job's ONLY lasting output besides telemetry: the
-          # staged binary diff against the immutable base (new files included).
+          # Blind-Critic round-9 (P2): (a) export ALSO on a failed session
+          # (if: !cancelled) — an honest free-limit exit after real work
+          # must still ship its partial patch (the orchestrator handles the
+          # same case); (b) the generated .opencode/ scout harness is
+          # WORKFLOW infrastructure, not worker output — it is unstaged so
+          # it can never ride inside the published patch (model edits to its
+          # agent/permissions frontmatter would be a trusted-surface rider).
           git add -A
+          git reset -q -- .opencode 2>/dev/null || true
           git diff --cached --binary "${{ steps.base.outputs.base_sha }}" > /tmp/session-patch.patch
-          echo "session patch: $(wc -l < /tmp/session-patch.patch) lines"
+          echo "session patch: $(wc -l < /tmp/session-patch.patch) lines (scout harness excluded)"
 
       - name: Upload session patch + telemetry sidecar
         if: always()
@@ -213,7 +230,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Apply session patch (immutable-base verification)
+      - name: Apply session patch (immutable-base verification; empty = no-op)
         run: |
           set -euo pipefail
           BASE="${BASE_SHA:?BASE_SHA missing — refusing to publish without the immutable base}"
@@ -226,32 +243,64 @@ jobs:
             echo "::error::no session patch artifact — the session job failed before producing work; nothing to publish"
             exit 1
           fi
-          git apply --check /tmp/session-in/session-patch.patch
-          git apply /tmp/session-in/session-patch.patch
-          git add -A
+          # Blind-Critic round-9 (P1): a ZERO-SIZE patch is an explicit NO-OP
+          # (idle/zero-progress cycle) — feeding it to `git apply --check`
+          # dies with 'No valid patches in input' and fails an otherwise
+          # clean cycle. Skip the apply; the riders check below sees a
+          # nothing-staged tree and publishes a no-op cycle.
+          if [ ! -s /tmp/session-in/session-patch.patch ]; then
+            echo "::notice::session produced an EMPTY patch — zero-progress no-op cycle (lease will be released on publish)"
+          else
+            git apply --check /tmp/session-in/session-patch.patch
+            git apply /tmp/session-in/session-patch.patch
+            git add -A
+          fi
           echo "patched tree ready for the trusted gate"
 
-      - name: Reject .github riders (trusted surface)
+      - name: Reject .github/.opencode riders (trusted surfaces)
         run: |
           set -euo pipefail
-          RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github)"
+          # Blind-Critic round-9 (P2): .opencode/ joins .github/ as a
+          # trusted surface — the scout agent harness and its model/permissions
+          # frontmatter are factory infrastructure, never worker output.
+          RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           if [ -n "$RIDERS" ]; then
-            echo "::error::session work carries .github changes (trusted surface) — rejected"
+            echo "::error::session work carries .github/.opencode changes (trusted surface) — rejected"
             echo "$RIDERS"
             exit 1
           fi
+
+      - name: Lane gate — tokenless build gate on the patched tree
+        # Blind-Critic round-9 (P1): the patched tree contains
+        # patch-controlled build.gradle.kts/unit-test code; executing it
+        # with GH_TOKEN/CHAIN_DISPATCH_TOKEN in the process env lets that
+        # code read/exfiltrate the tokens. The build gate therefore runs
+        # HERE — tokenless, driven by lanes.json build_command — BEFORE the
+        # tokened publish step, which passes LANE_GATE_ALREADY_PASSED=1 so
+        # a patched engine skips its own gate run (REQUIRED engine patch —
+        # AGENT1_MIGRATION_GUIDE Phase R4b: run_worker.sh --publish-only
+        # must honor the flag and scrub token env around any Gradle
+        # execution it still performs).
+        run: |
+          set -euo pipefail
+          CMD="$(python3 -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
+          echo "tokenless pre-gate: ${CMD}"
+          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
 
       - name: Lane gate + publish + telemetry (TRUSTED job holds the tokens)
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
           PUBLISH_PHASE: '1'
+          LANE_GATE_ALREADY_PASSED: '1'
           ROLE_ID: ${{ needs.session.outputs.role_id || 'audio' }}
         run: |
-          # Engine contract: run_worker.sh --publish-only runs the lane gradle
-          # gate on this patched tree, publishes with --force-with-lease onto
-          # the lane branch, writes telemetry, dispatches the chain, and
-          # RELEASES the lease on green.
+          # Engine contract: run_worker.sh --publish-only publishes with
+          # --force-with-lease onto the lane branch, writes telemetry,
+          # dispatches the chain, and RELEASES the lease on green. The lane
+          # Gradle gate ALREADY ran tokenlessly in the pre-gate step above
+          # (LANE_GATE_ALREADY_PASSED=1) so NO gradle execution of
+          # patch-controlled code happens in THIS tokened step (round-9 P1).
           bash .github/scripts/run_worker.sh --publish-only
 
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)

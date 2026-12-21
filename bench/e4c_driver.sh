@@ -30,6 +30,13 @@
 set -uo pipefail
 
 VARIANT="${1:-}"
+# Blind-Critic round-9 (P3): unknown variants fell through every dispatch
+# block, printed DRIVER DONE, exited 0, and emitted NO metrics row — a
+# typo'd bench matrix left the job green with zero evidence. Fail fast.
+case "$VARIANT" in
+  mechanics|solo|fanout|pool) ;;
+  *) echo "FATAL unknown variant '$VARIANT' (expected mechanics|solo|fanout|pool)" >&2; exit 2 ;;
+esac
 MODEL="${MODEL:-opencode/deepseek-v4.1-flash-free#max}"
 SWITCH_MODEL="${SWITCH_MODEL:-opencode/muse-ember-1.1-free}"
 SUBAGENT_MODEL="${SUBAGENT_MODEL:-opencode/muse-ember-1.1-free}"
@@ -167,12 +174,21 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
   PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
   POK="$(grep -c "PRE_OK" "$DIR/preflight.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
   case "$POK" in ''|*[!0-9]*) POK=0;; esac
+  PRE_EXHAUSTED=0
   if [ "$PFL" = "1" ]; then
     RETRY="$(field "$PM" "d.get('retry_after_ms')")"; case "$RETRY" in ''|None|none) RETRY="null";; esac
     log_row "{\"kind\":\"session\",\"variant\":\"$VARIANT\",\"idx\":$IDX,\"model\":\"$MODEL\",\"status\":\"pre_exhausted\",\"free_limit\":1,\"preflight_rc\":$PRC,\"retry_after_ms\":$RETRY}"
     echo "SESSION_PRE_EXHAUSTED variant=$VARIANT model=$MODEL — pool free-limited at start (retryAfterMs=$RETRY); not burning the session budget"
     emit session pre_exhausted "\"pre_exhausted\":true,\"retry_after_ms\":$RETRY"
-    exit 0
+    # Blind-Critic round-9 (P2): for the POOL variant, pre-exhaustion at
+    # start is THE key independence case — the switch/control probes MUST
+    # still run (is the OTHER model's pool alive when the primary's is
+    # dead at start?). Exit here only for non-pool variants.
+    if [ "$VARIANT" != "pool" ]; then
+      exit 0
+    fi
+    PRE_EXHAUSTED=1
+    echo "POOL: primary pool dead at start — proceeding straight to the switch/control sustained probes (the independence measurement)"
   elif [ "$POK" = "0" ]; then
     # round-8: a probe that failed WITHOUT a parsed free-limit event is a
     # preflight FAILURE (timeout/bad model/CLI error) — a distinct status,
@@ -181,22 +197,26 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     echo "SESSION_PREFLIGHT_FAILED variant=$VARIANT model=$MODEL rc=$PRC ok_text=$POK (no free-limit event — CLI/timeout failure)"
     exit 0
   fi
-  emit session preflight_clean "\"pre_rc\":$PRC,\"turn_s\":$(( P1T - P0T ))"
-  echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
-  S_T0="$(date +%s)"
-  timeout --signal=TERM --kill-after=30s "$TURN_TIMEOUT_S" \
-    opencode run --standalone --auto --archived --format json \
-    --model "$MODEL" "$(sustained_prompt "$DELEG")" \
-    > "$DIR/session.jsonl" 2> "$DIR/session.err"
-  RC=$?
-  S_T1="$(date +%s)"
-  echo "SESSION_END variant=$VARIANT rc=$RC wall_s=$(( S_T1 - S_T0 ))"
-  session_summary_row "$DIR/session.jsonl" "$VARIANT" ""
-  # throughput evidence: how many specs got digested
-  ENTRIES="$(grep -c '^done M' bench/worklog/PROGRESS.md 2>/dev/null || true)"; ENTRIES="${ENTRIES:-0}"
-  ENTRIES=$(( ENTRIES - BASE_ENTRIES ))
-  emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
-  echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
+  if [ "$PRE_EXHAUSTED" = "0" ]; then
+    emit session preflight_clean "\"pre_rc\":$PRC,\"turn_s\":$(( P1T - P0T ))"
+    echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
+    S_T0="$(date +%s)"
+    timeout --signal=TERM --kill-after=30s "$TURN_TIMEOUT_S" \
+      opencode run --standalone --auto --archived --format json \
+      --model "$MODEL" "$(sustained_prompt "$DELEG")" \
+      > "$DIR/session.jsonl" 2> "$DIR/session.err"
+    RC=$?
+    S_T1="$(date +%s)"
+    echo "SESSION_END variant=$VARIANT rc=$RC wall_s=$(( S_T1 - S_T0 ))"
+    session_summary_row "$DIR/session.jsonl" "$VARIANT" ""
+    # throughput evidence: how many UNIQUE specs got digested
+    # (Blind-Critic round-9 P3: plain grep -c counted REPEATS — a model
+    # re-writing 'done M000' inflated the evidence without bound.)
+    ENTRIES="$(grep -o '^done M[0-9]*' bench/worklog/PROGRESS.md 2>/dev/null | sort -u | wc -l)"; ENTRIES="${ENTRIES:-0}"
+    ENTRIES=$(( ENTRIES - BASE_ENTRIES ))
+    emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
+    echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
+  fi
 fi
 
 # ---------------------------------------------------------------- pool probe --
@@ -206,8 +226,16 @@ if [ "$VARIANT" = "pool" ]; then
   # with the SAME SUSTAINED-SESSION SHAPE that killed the primary —
   # single-shot probes are the invocation shape that measurably does NOT
   # free-limit, so they cannot support a pool-independence conclusion.
-  M="$(parse_session "$DIR/session.jsonl")"
-  FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
+  # Round-9 (P2): PRE_EXHAUSTED runs (primary pool dead AT START) enter this
+  # path too — the pre-exhausted row is already recorded and the switch/
+  # control probes are exactly the independence measurement.
+  if [ "$PRE_EXHAUSTED" = "1" ]; then
+    FL=1  # the primary pool's death IS the preflight's free-limit
+    echo "POOL: entering probes after PRE-EXHAUSTION (primary=$MODEL dead at start)"
+  else
+    M="$(parse_session "$DIR/session.jsonl")"
+    FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
+  fi
   if [ "$FL" = "1" ]; then
     echo "POOL: primary died free-limited; sustained-probing $SWITCH_MODEL on same IP"
     sleep "$GAP_S"

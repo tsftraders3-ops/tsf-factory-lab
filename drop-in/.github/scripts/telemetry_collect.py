@@ -78,6 +78,11 @@ def _row_key(row: dict) -> str | None:
     are quarantined by the fold (warned + skipped), never silently collapsed."""
     if row.get("run_id") in (None, ""):
         return None
+    # Blind-Critic round-9 (P2): a malformed ledger row (scalar line such
+    # as `42`, or a list element) must be QUARANTINED, not crash the fold —
+    # _row_key is only defined for dict-shaped rows.
+    if not isinstance(row, dict):
+        return None
     canon = enrich({k: v for k, v in row.items() if k != "ts"})
 
     def _s(k):
@@ -99,9 +104,17 @@ def fold(dirpath: str, dedup: bool = True) -> int:
     if dedup and LEDGER.exists():
         for line in LEDGER.read_text(encoding="utf-8", errors="ignore").splitlines():
             try:
-                existing_keys.add(_row_key(json.loads(line)))
+                row = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            # round-9: non-dict rows are quarantined with a warning — the
+            # fold must never crash on a corrupted ledger line.
+            if not isinstance(row, dict):
+                print(f"::warning::quarantining non-dict ledger line: {line[:80]!r}")
+                continue
+            key = _row_key(row)
+            if key:
+                existing_keys.add(key)
     for p in sorted(Path(dirpath).glob("*.json")):
         try:
             rows = json.loads(p.read_text(encoding="utf-8"))
@@ -156,6 +169,18 @@ def _load_rows(days: int) -> list[dict]:
     return [r for r in rows if _ts(r) >= cutoff]
 
 
+def _safe_float(v, default=None):
+    """Blind-Critic round-9 (P2): per_model_verdict called unguarded
+    float() on rework_cost_min / derived efficiency — a sidecar row with a
+    string value (preserved by enrich when token_total is absent) crashed
+    the report, which hygiene then treated as a regression. Strings and
+    None coerce to the default instead."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def per_model_verdict(rows: list[dict]) -> list[dict]:
     """Per-model: run count, median rework cost, mean invariants per 100k tokens."""
     by_model: dict[str, list[dict]] = {}
@@ -165,11 +190,10 @@ def per_model_verdict(rows: list[dict]) -> list[dict]:
             by_model.setdefault(str(m), []).append(r)
     out = []
     for model, mrows in sorted(by_model.items()):
-        rework = [float(r.get("rework_cost_min", 0.0)) for r in mrows]
-        effs = [
-            float(r["invariant_delta_per_100k_tokens"])
-            for r in mrows if "invariant_delta_per_100k_tokens" in r
-        ]
+        rework = [x for x in (_safe_float(r.get("rework_cost_min", 0.0)) for r in mrows)
+                  if x is not None]
+        effs = [x for x in (_safe_float(r.get("invariant_delta_per_100k_tokens")) for r in mrows)
+                if x is not None]
         out.append({
             "model": model,
             "runs": len(mrows),
@@ -207,7 +231,10 @@ def report(days: int = 7) -> int:
     av_series = [r.get("app_verified") for r in sorted(rows, key=lambda r: r.get("ts", ""))
                  if isinstance(r.get("app_verified"), (int, float))]
     av_delta = (av_series[-1] - av_series[0]) if len(av_series) >= 2 else None
-    q_p50 = qs[len(qs) // 2]
+    # Blind-Critic round-9 (P3): statistics.median, not the upper-median
+    # qs[len(qs)//2] — waits [0,120] previously reported 120s and fired the
+    # >60s alarm although the true median (60s) would not.
+    q_p50 = statistics.median(qs)
     print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta if av_delta is not None else 'n/a(insufficient-data)'}")
     print("per-model verdicts (Gen-3.5):")
     verdicts = per_model_verdict(rows)
@@ -401,6 +428,38 @@ class SelfTest(unittest.TestCase):
                     and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
                 alarms.append(v["model"])
         self.assertEqual(alarms, ["weak-model"])
+
+    def test_fold_quarantines_non_dict_ledger_lines(self):
+        # Blind-Critic round-9 (P2): a scalar ledger line (`42`) crashed the
+        # fold's existing-key load with AttributeError — quarantine instead.
+        with tempfile.TemporaryDirectory() as td:
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                LEDGER.parent.mkdir(parents=True, exist_ok=True)
+                LEDGER.write_text('42\n{"run_id": 9, "role": "worker", "model": "m", "ts": "2026-12-21T00:00:00Z"}\n')
+                sidecar = Path(td) / "s.json"
+                sidecar.write_text(json.dumps({"run_id": 10, "role": "worker", "model": "m"}))
+                n = fold(str(td))  # must not crash; scalar line quarantined
+                self.assertEqual(n, 1)
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
+
+    def test_per_model_verdict_string_values_coerced(self):
+        # Blind-Critic round-9 (P2): string rework/efficiency values
+        # (preserved by enrich when token_total is absent) crashed
+        # per_model_verdict with ValueError — coerce instead.
+        rows = [{"model": "m", "rework_cost_min": "lots",
+                 "invariant_delta_per_100k_tokens": "high"}]
+        v = per_model_verdict(rows)
+        self.assertEqual(len(v), 1)
+        self.assertEqual(v[0]["rework_p50_min"], 0.0)
+        self.assertIsNone(v[0]["invariants_per_100k_mean"])
 
 
 def run_selftest() -> int:

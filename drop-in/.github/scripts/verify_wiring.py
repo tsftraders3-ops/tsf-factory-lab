@@ -52,14 +52,158 @@ LANES_PATH = Path(".github/factory/lanes.json")
 SETTINGS_HINTS = Path("native/settings.gradle.kts")
 
 FRAGMENTS = ("Demo", "Stub", "Fake", "Scaffold", "Mock", "Dummy",
-            "demo", "stub", "fake", "scaffold", "mock", "dummy")
+            "Placeholder",
+            "demo", "stub", "fake", "scaffold", "mock", "dummy",
+            "placeholder")
 # Exemptions, each calibrated against the real tree (2026-12-21):
 #   * "Scaffold"/"scaffold" — Material3's own composable.
-#   * "Placeholder"/"placeholder" — deliberately NOT a fragment: it is the
-#     standard Compose TextField parameter name, and the real tree's
-#     *_INPUT_PLACEHOLDER constants are UI hint-copy, not stub code — the
-#     fragment would false-positive on every text-field module.
+#   * "Placeholder" joined the fragments in round-9 (PlaceholderPlayer /
+#     PlayerPlaceholder were evading the scanner), WITH two calibrated
+#     exemptions: the lowercase Compose TextField parameter `placeholder`
+#     (single lowercase segments are never flagged by the scanner anyway)
+#     and the real tree's *_INPUT_PLACEHOLDER hint-copy constants
+#     (UI strings, not stub code) via INPUT_PLACEHOLDER_EXEMPT below.
 IDENTIFIER_EXEMPT = {"Scaffold", "scaffold"}
+# Round-9 calibration against the REAL tree: the ai feature's hint-copy
+# constants are `INPUT_PLACEHOLDER` (bare) and `*_INPUT_PLACEHOLDER`
+# (prefixed) all-caps constants — UI strings, not stub code. All-caps
+# constants ending in INPUT_PLACEHOLDER are exempt.
+INPUT_PLACEHOLDER_EXEMPT = re.compile(r"[A-Z0-9_]*INPUT_PLACEHOLDER$")
+
+
+def _lex_kotlin(text: str, drop_templates: bool) -> str:
+    """Stack-based Kotlin lexer (Blind-Critic round-9 P2 fix): strips line
+    comments, NESTED block comments (Kotlin nests them), string literals,
+    RAW strings (triple-quoted, newlines preserved so line numbers never
+    shift), and char literals — while RETAINING interpolated template code
+    as bare code when drop_templates=False. With drop_templates=True (the
+    binding stripper) template content is dropped entirely.
+
+    Round-9 fix vs the round-4 single-pass lexer: a `}` inside a NESTED
+    string within a template ("${m["}"]}") no longer desynchronizes the
+    brace count — strings (and their own templates) inside template code
+    are lexed recursively via the mode STACK, not a flat brace counter.
+    Newlines are emitted in every mode so stripped-code line numbers match
+    the source exactly (raw strings previously shifted them)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    # stack frames: 'line' | ('block', depth) | 'str' | 'raw' | 'char'
+    #              | ('templ', brace_depth)
+    stack: list = []
+
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        nxt2 = text[i + 2] if i + 2 < n else ""
+        m = stack[-1] if stack else None
+        if m is None:  # ---- top-level code
+            if c == "/" and nxt == "/":
+                stack.append("line"); i += 2; continue
+            if c == "/" and nxt == "*":
+                stack.append(("block", 1)); i += 2; continue
+            if c == '"' and nxt == '"' and nxt2 == '"':
+                stack.append("raw"); i += 3; continue
+            if c == '"':
+                stack.append("str"); i += 1; continue
+            if c == "'":
+                stack.append("char"); i += 1; continue
+            out.append(c); i += 1
+        elif m == "line":
+            if c == "\n":
+                out.append("\n"); stack.pop()
+            i += 1
+        elif isinstance(m, tuple) and m[0] == "block":
+            if c == "/" and nxt == "*":
+                stack[-1] = ("block", m[1] + 1); i += 2; continue
+            if c == "*" and nxt == "/":
+                d = m[1] - 1
+                if d == 0:
+                    stack.pop()
+                else:
+                    stack[-1] = ("block", d)
+                i += 2; continue
+            if c == "\n":
+                out.append("\n")
+            i += 1
+        elif m == "raw":
+            if c == '"' and nxt == '"' and nxt2 == '"':
+                stack.pop(); i += 3; continue
+            if c == "$" and nxt == "{":
+                stack.append(("templ", 1))
+                if not drop_templates:
+                    out.append(" ")
+                i += 2; continue
+            if c == "$" and (nxt.isalnum() or nxt == "_"):
+                j = i + 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    if not drop_templates:
+                        out.append(text[j])
+                    j += 1
+                i = j; continue
+            if c == "\n":  # round-9: raw strings keep their newlines
+                out.append("\n")
+            i += 1
+        elif m == "str":
+            if c == "\\":
+                i += 2; continue
+            if c == '"':
+                stack.pop(); i += 1; continue
+            if c == "$" and nxt == "{":
+                stack.append(("templ", 1))
+                if not drop_templates:
+                    out.append(" ")
+                i += 2; continue
+            if c == "$" and (nxt.isalnum() or nxt == "_"):
+                j = i + 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    if not drop_templates:
+                        out.append(text[j])
+                    j += 1
+                i = j; continue
+            i += 1
+        elif m == "char":
+            if c == "\\":
+                i += 2
+                if i < n and text[i] == "'":
+                    i += 1
+                stack.pop(); continue
+            i += 1
+            if i < n and text[i] == "'":
+                i += 1
+            stack.pop()
+        else:  # ('templ', depth) — code inside ${ ... }
+            if c == "{":
+                stack[-1] = ("templ", m[1] + 1)
+                if not drop_templates:
+                    out.append(c)
+                i += 1; continue
+            if c == "}":
+                d = m[1] - 1
+                if d == 0:
+                    stack.pop()
+                    if not drop_templates:
+                        out.append(" ")
+                else:
+                    stack[-1] = ("templ", d)
+                    if not drop_templates:
+                        out.append(c)
+                i += 1; continue
+            if c == "/" and nxt == "/":
+                stack.append("line"); i += 2; continue
+            if c == "/" and nxt == "*":
+                stack.append(("block", 1)); i += 2; continue
+            if c == '"' and nxt == '"' and nxt2 == '"':
+                stack.append("raw"); i += 3; continue
+            if c == '"':
+                stack.append("str"); i += 1; continue
+            if c == "'":
+                stack.append("char"); i += 1; continue
+            if c == "$" and nxt == "{":  # nested template inside template code
+                stack.append(("templ", 1)); i += 2; continue
+            if drop_templates:
+                i += 1; continue
+            out.append(c); i += 1
+    return "".join(out)
 
 
 def strip_for_bindings(text: str) -> str:
@@ -67,9 +211,10 @@ def strip_for_bindings(text: str) -> str:
     that only exists inside a string template ("${TsfStore(kv)}") — template
     interpolation is DISPLAY text construction, not container wiring. This
     variant drops template content entirely (identifiers are still scanned
-    by the main stripper, which retains them)."""
-    return strip_comments_and_strings(
-        re.sub(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*", " ", text))
+    by the main stripper, which retains them). Round-9: implemented with the
+    stack lexer, so nested strings inside templates no longer leak code
+    into the binding scan."""
+    return _lex_kotlin(text, drop_templates=True)
 
 
 def strip_comments_and_strings(text: str) -> str:
@@ -78,100 +223,10 @@ def strip_comments_and_strings(text: str) -> str:
     literals, RAW strings (triple-quoted), and char literals -- while
     RETAINING interpolated code inside string templates (the interpolation
     of a template IS code and must be scanned). Retained template
-    expressions are re-emitted as bare code; literal text is dropped."""
-    out = []
-    i, n = 0, len(text)
-    mode = None  # None | line | block | str | raw | char
-    depth = 0
-    while i < n:
-        c = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        nxt2 = text[i + 2] if i + 2 < n else ""
-        if mode is None:
-            if c == "/" and nxt == "/":
-                mode = "line"; i += 2; continue
-            if c == "/" and nxt == "*":
-                mode = "block"; depth = 1; i += 2; continue
-            if c == '"' and nxt == '"' and nxt2 == '"':
-                mode = "raw"; i += 3; continue
-            if c == '"':
-                mode = "str"; i += 1; continue
-            if c == "'":
-                mode = "char"; i += 1; continue
-            out.append(c); i += 1
-        elif mode == "line":
-            if c == "\n":
-                out.append("\n"); mode = None
-            i += 1
-        elif mode == "block":
-            if c == "/" and nxt == "*":
-                depth += 1; i += 2; continue
-            if c == "*" and nxt == "/":
-                depth -= 1; i += 2
-                if depth == 0:
-                    mode = None
-                continue
-            if c == "\n":
-                out.append("\n")
-            i += 1
-        elif mode == "raw":
-            if c == '"' and nxt == '"' and nxt2 == '"':
-                mode = None; i += 3; continue
-            if c == "$" and nxt == "{":
-                out.append(" "); i += 2
-                brace = 1
-                while i < n and brace > 0:
-                    if text[i] == "{":
-                        brace += 1
-                    elif text[i] == "}":
-                        brace -= 1
-                        if brace == 0:
-                            i += 1; break
-                    out.append(text[i]); i += 1
-                out.append(" ")
-                continue
-            if c == "$" and nxt and (nxt.isalnum() or nxt == "_"):
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] == "_"):
-                    out.append(text[j]); j += 1
-                i = j; continue
-            i += 1
-        elif mode == "str":
-            if c == "\\":
-                i += 2; continue
-            if c == '"':
-                mode = None; i += 1; continue
-            if c == "$" and nxt == "{":
-                out.append(" "); i += 2
-                brace = 1
-                while i < n and brace > 0:
-                    if text[i] == "{":
-                        brace += 1
-                    elif text[i] == "}":
-                        brace -= 1
-                        if brace == 0:
-                            i += 1; break
-                    out.append(text[i]); i += 1
-                out.append(" ")
-                continue
-            if c == "$" and nxt and (nxt.isalnum() or nxt == "_"):
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] == "_"):
-                    out.append(text[j]); j += 1
-                i = j; continue
-            i += 1
-        elif mode == "char":
-            if c == "\\":
-                i += 2
-                if i < n and text[i] == "'":
-                    mode = None
-                i += 1
-                continue
-            i += 1
-            if i < n and text[i] == "'":
-                i += 1
-            mode = None
-    return "".join(out)
+    expressions are re-emitted as bare code; literal text is dropped.
+    Round-9: stack-lexer rewrite — nested-template `}` desync fixed,
+    raw-string newlines preserved (line numbers exact)."""
+    return _lex_kotlin(text, drop_templates=False)
 
 
 def _stems(seg: str) -> list[str]:
@@ -224,6 +279,9 @@ def scan_identifier_tokens(code: str):
     for m in tok_re.finditer(code):
         tok = m.group(0)
         if tok in IDENTIFIER_EXEMPT:
+            continue
+        # round-9: *_INPUT_PLACEHOLDER constants (UI hint-copy, real tree)
+        if tok.isupper() and INPUT_PLACEHOLDER_EXEMPT.search(tok):
             continue
         segments = _segments(tok)
         if not segments:
@@ -339,42 +397,116 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
         mode = binding.get("usage", "mention")
         sym = re.escape(symbol)
         if mode == "construction":
-            # Blind-Critic round-7: value-context detection, inverted form —
-            # a construction qualifies UNLESS it sits at a STATEMENT
-            # boundary (a constructor call as a bare expression statement is
-            # dead code in Kotlin). Continuation across newlines is resolved
-            # by looking at the last non-space character (possibly on an
-            # earlier line) and the tail word: '=', '(', ',', ':', '{', '>',
-            # '.', '!', '<' (generics), '|', '&', word contexts (else,
-            # return@label, in, &&, ||) all qualify. ';' and '}' do NOT.
-            # (Dead stored constructions remain the documented textual floor —
-            # module docstring — policed by the runtime smoke.)
-            # Blind-Critic round-8: a strict value-context whitelist (a
-            # blacklist let `if(x){ TsfStore(kv) }` and bare function-body
-            # constructions pass). Qualifying contexts: assignment (=),
-            # argument/paren/lambda-argument ( , ( ), named-arg comma, type
-            # position (:), branch arm (->), dot-chain (.), return incl.
-            # return@label, else/&&/|| operator arms, `in`/`is`/`as`. A `{`,
-            # `;`, `}` boundary or file start does NOT qualify.
-            used = False
-            for m2 in re.finditer(rf"\b{sym}\s*\(", code_no_imports):
-                prev = code_no_imports[: m2.start()].rstrip()
-                if not prev:
-                    continue
-                if prev[-1:] in ("=", "(", ",", ":", ">", "."):
-                    used = True
-                    break
-                if re.search(r"return@\w+\s*$", prev) or re.search(r"(&&|\|\|)\s*$", prev) \
-                        or re.search(r"(\belse|\bin|\bis|\bas)\s*$", prev):
-                    used = True
-                    break
+            # Blind-Critic round-9 (P1): token-adjacency classifier replaces
+            # the character-adjacency heuristic. The old form failed BOTH
+            # ways: `return TsfStore(kv)` / `by lazy { TsfStore(kv) }` /
+            # `val c = if (x) TsfStore(kv) else ...` / `TsfStore<Int>(kv)`
+            # were FALSE NEGATIVES (immediate-prev-char must be in `= ( , : > .`
+            # and the regex required `Symbol(`), while `x.TsfStore(kv)` and
+            # `1 -> TsfStore(kv)` passed via `.`/`>` as FALSE POSITIVES.
+            # Classifier now: a construction qualifies iff the Symbol token
+            # is followed by optional balanced `<...>` generics and `(`, and
+            # the previous SIGNIFICANT TOKEN is a value-context token.
+            # Value contexts: assignment `=`, return (incl. return@label),
+            # else/&&/|| operator arms, argument commas, paren/bracket/brace
+            # expression openings, named-arg colon, when-arm `->`, `by`,
+            # `in`/`is`/`as`, infix `to`/`until`/`downTo`/`step`, elvis `?:`.
+            # REJECTED: `.` (member call — `x.TsfStore(kv)` is a METHOD CALL,
+            # not a construction), `;`/`}` (bare discarded statement), and
+            # any unknown identifier (residual floor: user-defined infix
+            # operators — documented, policed by the runtime smoke).
+            used = _construction_in_value_context(code_no_imports, symbol)
         elif mode == "call":
-            used = re.search(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports) is not None
+            # round-9: `::` callable references (`AndroidSqliteDriver::install`)
+            # now count as call-mode usage too.
+            used = (re.search(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports) is not None
+                    or re.search(rf"\b{sym}\s*::\w+", code_no_imports) is not None)
         else:
             used = re.search(rf"\b{sym}\b", code_no_imports) is not None
         if not used:
             problems.append(f"MISSING_REQUIRED_BINDING:{symbol} not used in {file} (usage mode: {mode})")
     return problems
+
+
+# Round-9 (P1-2) value-context token set for the construction classifier.
+# NOTE: `{` is NOT blindly accepted — `by lazy { X() }` is a value context
+# but `fun f() { X() }` / `if (x) { X() }` are statement contexts. A `{`
+# prev-token is accepted only when the token before the `{` is a known
+# value-lambda introducer (lazy/run/apply/also/let) — see the classifier.
+_VALUE_CONTEXT_PREV = {
+    "=", "return", "else", "->", ",", "(", "[", ":",
+    "by", "in", "is", "as", "to", "until", "downTo", "step",
+    "&&", "||", "?:", "return@",
+}
+_TOKEN_RE = re.compile(r"&&|\|\||\?:|->|::|return@\w+|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[^\s]")
+
+
+def _construction_in_value_context(code: str, symbol: str) -> bool:
+    """True iff `symbol` is constructed (optionally generic `Sym<T>(...)`)
+    in a VALUE context: the token immediately before the construction is a
+    value-context token (assignment/return/argument/branch arm), NOT `.`
+    (member call), `;`/`}` (discarded statement) or file start."""
+    tokens = [(m.group(0), m.start()) for m in _TOKEN_RE.finditer(code)]
+    n = len(tokens)
+    for idx, (tok, pos) in enumerate(tokens):
+        if tok != symbol:
+            continue
+        # Optional balanced generics: Sym<T>( ... )
+        j = idx + 1
+        if j < n and tokens[j][0] == "<":
+            angle = 1
+            j += 1
+            while j < n and angle > 0:
+                t = tokens[j][0]
+                if t == "<":
+                    angle += 1
+                elif t == ">":
+                    angle -= 1
+                elif t in (";", "(") and angle > 0:
+                    break  # not a generic clause after all
+                j += 1
+            if angle != 0 or j >= n or tokens[j][0] != "(":
+                continue  # unbalanced generics or no call — not a construction
+        elif j >= n or tokens[j][0] != "(":
+            continue  # bare identifier, not constructed
+        # prev significant token (identifiers/punctuation), skipping nothing:
+        # the tokenizer already dropped whitespace implicitly.
+        if idx == 0:
+            continue  # file/fragment start — not a value context
+        prev = tokens[idx - 1][0]
+        if prev in _VALUE_CONTEXT_PREV:
+            return True
+        # `return@label TsfStore(...)`: tokenizer yields 'return@loop' as one token
+        if prev.startswith("return@"):
+            return True
+        # `by lazy { TsfStore(kv) }` — `{` prev-token accepted ONLY when the
+        # token before the `{` is a known value-lambda introducer; a `fun f() {`
+        # / `if (x) {` / `else {` block is a STATEMENT context (discard).
+        # (round-9 P1: `{` was previously accepted blindly, making the bare
+        # function-body construction pass — the exact false positive the
+        # round-8 fix had closed.)
+        if prev == "{" and idx >= 2 and tokens[idx - 2][0] in {
+                "lazy", "run", "apply", "also", "let"}:
+            return True
+        # `if (x) TsfStore(kv)` — the then-arm follows the condition's `)`.
+        # Accept ONLY when the matching `(` is itself preceded by `if`
+        # (a plain call's `)` followed by a construction is a discarded
+        # statement, not a value). (round-9 P1)
+        if prev == ")":
+            depth = 0
+            k = idx - 1
+            while k >= 0:
+                t = tokens[k][0]
+                if t == ")":
+                    depth += 1
+                elif t == "(":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k -= 1
+            if k >= 1 and tokens[k - 1][0] == "if":
+                return True
+    return False
 
 
 def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
@@ -424,6 +556,29 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
         # include is not parsed as a live module.
         text = re.sub(r"//[^\n]*", "", text)
         text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        # Blind-Critic round-9 (P2): DYNAMIC module structure is FAIL-CLOSED.
+        # `listOf(":core:evil").forEach { include(it) }`, `include(m)`,
+        # `includeBuild(...)` and `project(":x").projectDir = file(...)` all
+        # return ZERO parsed literal includes for the modules they create, so
+        # the literal-only parser would pass unowned/effective modules it
+        # never saw. Any dynamic form is a violation demanding manual audit.
+        for m in re.finditer(r"include\s*\(([^)]*)\)", text):
+            args = m.group(1)
+            # keep only quoted literals; anything else in the arg list is dynamic
+            leftovers = re.sub(r"['\"][^'\"]*['\"]\s*,?\s*", "", args).strip().rstrip(",")
+            if leftovers:
+                missing.append(
+                    f"DYNAMIC_INCLUDE:{settings} — non-literal include args "
+                    f"({leftovers.strip()[:60]}); module structure must be static "
+                    f"for the ownership gate to be sound")
+        if re.search(r"\bincludeBuild\s*\(", text):
+            missing.append(
+                f"DYNAMIC_INCLUDE_BUILD:{settings} — composite build changes the "
+                f"effective module graph; ownership must be re-audited manually")
+        if re.search(r"\.projectDir\s*=", text):
+            missing.append(
+                f"PROJECTDIR_REMAP:{settings} — projectDir remapping moves modules "
+                f"off the path-prefix ownership model; ownership must be re-audited manually")
         modules = []
         for m in re.finditer(r"include\s*\(([^)]*)\)", text):
             for q in re.finditer(r"['\"]([^'\"]+)['\"]", m.group(1)):
@@ -685,44 +840,183 @@ class SelfTest(unittest.TestCase):
             self.assertEqual(len(problems), 1, problems)
 
     def test_binding_value_contexts_and_template_exclusion(self):
+        # Round-9 (P1): every construction context is tested IN ISOLATION —
+        # one file per context — so a regression in any single context fails
+        # its own assertion (the old combined-file test masked classifier
+        # regressions by asserting only the overall pass).
+        import tempfile
+        def ctx_case(body):
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text(body, encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                return check_required_bindings(contract, repo_root=str(Path(td)))
+        # positive contexts (each must satisfy ALONE):
+        for body in (
+            "object C { fun d(): TsfStore { return TsfStore(kv) } }\n",                # return
+            "object C { val a by lazy { TsfStore(kv) } }\n",                            # lazy block
+            "object C { val c = if (x) TsfStore(kv) else other }\n",                     # if/else arm
+            "object C { fun p() { provide(TsfStore(kv)) } }\n",                         # argument comma/paren
+            "object C { val q: TsfStore = TsfStore(kv) }\n",                             # explicit type + assignment
+            "object C { val t = \"a\" to TsfStore(kv) }\n",                              # infix to
+            "object C { val m = mapOf(1 to TsfStore(kv)) }\n",                           # collection literal
+            "object C { val g = TsfStore<Int>(kv) }\n",                                  # generics
+            "object C { fun d() = run { return@run TsfStore(kv) } }\n",                 # return@label
+            "object C { val w = when (x) { 1 -> TsfStore(kv) else -> other } }\n",       # when arm
+            "object C { val e = flag && TsfStore(kv) }\n",                               # && arm
+        ):
+            self.assertEqual(ctx_case(body), [],
+                             f"construction context must satisfy alone: {body[:60]}")
+        # negative contexts (each must fail ALONE):
+        for body in (
+            "object C { val g = Outer.TsfStore(kv) }\n",          # member call — NOT a construction
+            "fun f() { TsfStore(kv) }\n",                          # bare discarded statement
+            "if (x) { TsfStore(kv) }\n",                           # if-block discard
+            "object C { val s = \"${TsfStore(kv)}\" }\n",           # template-only = display text
+        ):
+            self.assertNotEqual(ctx_case(body), [],
+                                f"non-binding construction must fail alone: {body[:60]}")
+
+    def test_construction_member_call_and_callable_reference(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            target = Path(td) / "C.kt"
-            # healthy Kotlin value contexts all qualify:
-            target.write_text(
-                "object C {\n"
-                "  val a by lazy { TsfStore(kv) }\n"
-                "  val b = when (x) { 1 -> TsfStore(kv) else -> other }\n"
-                "  val c = if (x) TsfStore(kv) else other\n"
-                "  fun d() = run { return@run TsfStore(kv) }\n"
-                "  val e = cond else TsfStore(kv)\n"
-                "  val f = flag && TsfStore(kv)\n"
-                "  val g = Outer.TsfStore(kv)\n"
-                "  val h: List<TsfStore<Int>> = listOf()\n"
-                "  val s = \"display ${TsfStore(kv)}\"\n"   # template = display, NOT a binding
-                "}", encoding="utf-8")
+            target = Path(td) / "A.kt"
+            # `x.TsfStore(kv)` is a METHOD CALL on x, not a construction —
+            # must NOT satisfy a construction-mode binding (round-9 P1).
+            target.write_text("object A { fun f() { x.TsfStore(kv) } }\n", encoding="utf-8")
             contract = {"required_bindings": [
                 {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
-            # the template-only construction must NOT satisfy; but the four
-            # healthy value contexts DO — so the binding passes overall.
-            self.assertEqual(check_required_bindings(contract, repo_root=str(Path(td))), [],
-                             "lazy/when/if/return-label constructions must satisfy")
-            # template-ONLY construction fails:
-            target.write_text('object C { val s = "display ${OnlyTsf(kv)}" }\n', encoding="utf-8")
+            self.assertEqual(len(check_required_bindings(contract, repo_root=str(Path(td)))), 1)
+            # `::` callable references now count as call-mode usage (round-9).
+            target.write_text("val r = AndroidSqliteDriver::install\n", encoding="utf-8")
             contract2 = {"required_bindings": [
-                {"file": str(target), "symbol": "OnlyTsf", "usage": "construction"}]}
-            self.assertEqual(len(check_required_bindings(contract2, repo_root=str(Path(td)))), 1,
-                             "template-only construction must not satisfy a binding")
-            # bare statement constructions (round-8): function-body and
-            # if-block discard constructions must NOT satisfy:
-            target.write_text('fun f() { TsfStore(kv) }\n', encoding="utf-8")
-            contract3 = {"required_bindings": [
+                {"file": str(target), "symbol": "AndroidSqliteDriver", "usage": "call"}]}
+            self.assertEqual(check_required_bindings(contract2, repo_root=str(Path(td))), [])
+
+    def test_lexer_nested_template_brace_desync(self):
+        # Round-9 (P2): `"${m["}"]}"` terminated the old template scanner at
+        # the FIRST `}` (inside a nested string), desynchronizing string
+        # mode — a FakePlayer() on the next line was MISSED and a real
+        # TsfStore(kv) after such a template DISAPPEARED from binding
+        # stripping. The stack lexer must handle both.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                'val s = "x${m["}"]}"\n'
+                "val p = FakePlayer()\n"
+                'val s2 = "y${n["}"]}"\n'
+                "val real = TsfStore(kv)\n",
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [],
+                                             "forbidden_patterns": [], "allow_paths": []})
+            hits = [v["snippet"] for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")]
+            self.assertIn("FakePlayer", hits, "identifier after nested-} template must be scanned")
+            # binding stripper must still SEE the real construction after the
+            # desync-prone template:
+            target = root / "A.kt"
+            contract = {"required_bindings": [
                 {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
-            self.assertEqual(len(check_required_bindings(contract3, repo_root=str(Path(td)))), 1,
-                             "bare function-body construction must not satisfy")
-            target.write_text('if (x) { TsfStore(kv) }\n', encoding="utf-8")
-            self.assertEqual(len(check_required_bindings(contract3, repo_root=str(Path(td)))), 1,
-                             "if-block construction must not satisfy")
+            self.assertEqual(check_required_bindings(contract, repo_root=str(td)), [],
+                             "real construction after a nested-} template must remain visible")
+
+    def test_lexer_raw_string_newlines_preserve_line_numbers(self):
+        # Round-9 (P2): raw-string newlines were dropped, so a symbol on
+        # source line 5 was reported on line 2. Stripped line numbers must
+        # now match the source exactly.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = (
+                "val a = 1\n"                       # 1
+                'val r = """raw\n'                   # 2
+                "text\n"                             # 3
+                "more\n"                             # 4
+                '"""\n'                              # 5
+                "val b = DemoCatalog.x\n"            # 6
+            )
+            (root / "A.kt").write_text(src, encoding="utf-8")
+            vs = scan_violations(str(root), {"forbidden_symbols": ["DemoCatalog"],
+                                             "forbidden_patterns": [], "allow_paths": []})
+            self.assertTrue(vs, "symbol after raw string must be detected")
+            self.assertEqual(vs[0]["line"], 6,
+                             "line number must match the source (raw newlines preserved)")
+
+    def test_placeholder_compounds_flagged_with_exemptions(self):
+        # Round-9 (P2): PlaceholderPlayer / PlayerPlaceholder evaded the
+        # fragment scanner. Exemptions: *_INPUT_PLACEHOLDER constants and
+        # lowercase `placeholder` parameters stay clean.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "class PlaceholderPlayer\n"
+                "class PlayerPlaceholder\n"
+                "const val SEARCH_INPUT_PLACEHOLDER = \"Search…\"\n"
+                "fun f(placeholder: String) = placeholder\n",
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [],
+                                             "forbidden_patterns": [], "allow_paths": []})
+            hits = {v["snippet"] for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")}
+            self.assertIn("PlaceholderPlayer", hits)
+            self.assertIn("PlayerPlaceholder", hits)
+            self.assertNotIn("SEARCH_INPUT_PLACEHOLDER", hits)
+            self.assertNotIn("placeholder", hits)
+
+    def test_todo_call_flagged(self):
+        # Round-9 (P2): bare `TODO()` and `TODO("anything")` shipped past the
+        # gate (neither the NotImplementedError symbol nor the raw "wire"
+        # pattern matched). The stripped-code `TODO\s*\(` pattern catches
+        # every executable TODO call; a TODO mention inside a string stays
+        # clean (it is display text, not code).
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "fun a() = TODO()\n"
+                "fun b() = TODO(\"anything\")\n"
+                "val s = \"mention TODO() in copy\"\n",
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [],
+                                             "forbidden_patterns": [r"\bTODO\s*\("],
+                                             "allow_paths": []})
+            todo_hits = [v for v in vs if v["rule"].startswith("FORBIDDEN_PATTERN")]
+            self.assertEqual(len(todo_hits), 2, "both executable TODO calls flagged")
+            lines = sorted(v["line"] for v in todo_hits)
+            self.assertEqual(lines, [1, 2])
+
+    def test_ownership_dynamic_includes_fail_closed(self):
+        # Round-9 (P2): literal-only include parsing passed dynamic module
+        # structures unseen — forEach { include(it) }, includeBuild, and
+        # projectDir remaps now FAIL the ownership gate.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            settings = Path(td) / "settings.gradle.kts"
+            settings.write_text(
+                'include(":app")\n'
+                'listOf(":core:evil").forEach { include(it) }\n',
+                encoding="utf-8",
+            )
+            gaps = check_ownership([settings], ["native/app/"], [])
+            self.assertTrue(any(g.startswith("DYNAMIC_INCLUDE") for g in gaps),
+                            "forEach { include(it) } must fail closed")
+            settings.write_text(
+                'include(":app")\nincludeBuild("../other")\n', encoding="utf-8")
+            gaps = check_ownership([settings], ["native/app/"], [])
+            self.assertTrue(any("DYNAMIC_INCLUDE_BUILD" in g for g in gaps))
+            settings.write_text(
+                'include(":app")\nproject(":app").projectDir = file("x")\n',
+                encoding="utf-8")
+            gaps = check_ownership([settings], ["native/app/"], [])
+            self.assertTrue(any("PROJECTDIR_REMAP" in g for g in gaps))
+            # a fully static settings file stays green:
+            settings.write_text('include(":app")\n', encoding="utf-8")
+            gaps = check_ownership([settings], ["native/app/"], [])
+            self.assertEqual(gaps, [])
 
     def test_design_choice_demo_compound_is_flagged(self):
         # DESIGN (documented, not accidental): a compound identifier with a

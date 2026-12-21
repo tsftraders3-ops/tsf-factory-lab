@@ -94,14 +94,31 @@ do_claim() {
       echo "CLAIM_LOST factory/leases/$task (lease present but unreadable — treating as held)"
       return 1
     fi
-    local age sha
+    local age sha owner
     age="$(lease_age_minutes "$task")"
     sha="$(lease_sha "$task")"
     if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
       echo "CLAIM_LOST factory/leases/$task (age/SHA unreadable — fail-closed, not stealing)"
       return 1
     fi
-    if [ "$age" -gt "$TTL_MINUTES" ]; then
+    # Blind-Critic round-9 (P1): IDEMPOTENT RE-CLAIM — a GitHub re-run keeps
+    # the SAME run id (new attempt), so the previous attempt's orphaned
+    # lease would block the re-run for the full TTL (verified: second claim
+    # by run 111 -> 'CLAIM_LOST held'). An existing lease owned by THIS run
+    # id is our own orphan: sweep it (expected-value delete) and re-claim.
+    # The reclaim applies ONLY to real CI run ids — two LOCAL callers both
+    # read as 'local', and a local reclaim would sweep a concurrent local
+    # winner's live lease and break the CAS mutual exclusion (the race
+    # drill relies on it).
+    owner="$(lease_owner_run_id "$sha")"
+    me="${GITHUB_RUN_ID:-local}"
+    if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "$owner" ] && [ "$owner" = "$me" ]; then
+      echo "::notice::factory/leases/$task holds THIS run's own attempt-$(printf '%s' "${GITHUB_RUN_ATTEMPT:-0}") lease (re-run) — sweeping it and re-claiming idempotently"
+      expected_value_delete "$(lease_ref "$task")" "$sha" || {
+        echo "CLAIM_LOST factory/leases/$task (own-orphan delete lost the race — another claimer moved first)"
+        return 1
+      }
+    elif [ "$age" -gt "$TTL_MINUTES" ]; then
       echo "::notice::factory/leases/$task stale (${age}m > ${TTL_MINUTES}m); sweeping (expected-value delete) and reclaiming"
       expected_value_delete "$(lease_ref "$task")" "$sha" || {
         echo "CLAIM_LOST factory/leases/$task (stale delete lost the race — another claimer moved first)"
@@ -166,7 +183,7 @@ do_release() {
         echo "REFUSED factory/leases/$task release: owner unparseable (set FORCE_RELEASE=1 to break glass)" >&2
         return 1
       fi
-      if [ "$owner" != "$me" ] && [ "$me" != "local" ]; then
+      if [ "$owner" != "$me" ]; then
         echo "REFUSED factory/leases/$task release: owned by run ${owner}, caller is ${me} (set FORCE_RELEASE=1 to break glass)" >&2
         return 1
       fi

@@ -11,7 +11,8 @@
     "playbackHost\\s*=\\s*null",
     "overlayStorage\\s*=\\s*null",
     "syncedLyricsByTrack\\s*=\\s*null",
-    "remember\\s*\\{\\s*mutableStateOf\\(emptyList<Track>\\(\\)\\)\\s*\\}"
+    "remember\\s*\\{\\s*mutableStateOf\\(emptyList<Track>\\(\\)\\)\\s*\\}",
+    "\\bTODO\\s*\\("
   ],
   "required_bindings": [
     {

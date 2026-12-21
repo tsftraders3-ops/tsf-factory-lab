@@ -16,6 +16,11 @@
 #   5. REQUIRED workflows (the factory's critical files) exist and keep their
 #      workflow_dispatch trigger
 #   6. actionlint (if installed) for deeper static checks
+# Blind-Critic round-9 (P2): any truthy `on:` value passed the gate — a
+# misspelled trigger (`schdule:`) was green. Triggers are now validated
+# against the KNOWN GitHub trigger-key whitelist (fail-closed on unknown
+# keys), list/string forms are normalized, and the REQUIRED re-check
+# handles list-form `on: [workflow_dispatch]` without false-failing.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 rc=0
@@ -26,6 +31,39 @@ import re, sys
 import yaml
 
 path = sys.argv[1]
+
+# Blind-Critic round-9 (P2): the KNOWN GitHub event triggers — any `on:` key
+# outside this set is a misspelling (schdule/woekflow_dispatch/...) that
+# silently kills the real trigger. Fail closed.
+KNOWN_TRIGGERS = {
+    "push", "pull_request", "pull_request_target", "pull_request_review",
+    "pull_request_review_comment", "workflow_dispatch", "schedule",
+    "workflow_run", "repository_dispatch", "issues", "issue_comment",
+    "release", "create", "delete", "deployment", "deployment_status",
+    "fork", "page_build", "public", "status", "watch", "check_run",
+    "check_suite", "discussion", "discussion_comment", "label",
+    "milestone", "project", "projects_v2_item", "registry_package",
+    "merge_group", "merge_queue",
+}
+
+def normalize_triggers(raw):
+    """-> (trigger_dict, error). Accepts dict / list / string trigger forms;
+    every key must be a KNOWN trigger. Returns a dict for downstream checks."""
+    if isinstance(raw, dict):
+        for k in raw:
+            if k not in KNOWN_TRIGGERS:
+                return None, f"unknown trigger key {k!r} (misspelled? not a GitHub event)"
+        return raw, None
+    if isinstance(raw, list):
+        for k in raw:
+            if not isinstance(k, str) or k not in KNOWN_TRIGGERS:
+                return None, f"unknown trigger {k!r} (misspelled? not a GitHub event)"
+        return {k: None for k in raw}, None
+    if isinstance(raw, str):
+        if raw not in KNOWN_TRIGGERS:
+            return None, f"unknown trigger {raw!r} (misspelled? not a GitHub event)"
+        return {raw: None}, None
+    return None, f"trigger value must be a mapping/list/known event, got {type(raw).__name__}"
 
 class NoDuplicateKeyLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
@@ -49,6 +87,15 @@ if not isinstance(doc, dict):
 triggers = doc.get("on") or doc.get(True) or doc.get("true")
 if not triggers:
     print(f"LINT-FAIL {path}: no triggers under 'on:'")
+    sys.exit(1)
+triggers, terr = normalize_triggers(triggers)
+if terr:
+    print(f"LINT-FAIL {path}: {terr}")
+    sys.exit(1)
+# round-9: `schedule:` must be a LIST of {cron: ...} entries — a string or
+# dict-shaped schedule silently validated zero crons before.
+if "schedule" in triggers and not isinstance(triggers["schedule"], list):
+    print(f"LINT-FAIL {path}: schedule trigger must be a list of cron entries, got {type(triggers['schedule']).__name__}")
     sys.exit(1)
 jobs = doc.get("jobs")
 if not isinstance(jobs, dict) or not jobs:
@@ -133,7 +180,14 @@ import sys, yaml
 path = sys.argv[1]
 doc = yaml.safe_load(open(path, encoding="utf-8"))
 triggers = doc.get("on") or doc.get(True) or {}
-has_dispatch = "workflow_dispatch" in (triggers if isinstance(triggers, dict) else {})
+# round-9: list-form `on: [workflow_dispatch]` is valid GitHub syntax —
+# normalize before the membership check so it does not false-fail.
+if isinstance(triggers, list):
+    has_dispatch = "workflow_dispatch" in triggers
+elif isinstance(triggers, str):
+    has_dispatch = triggers == "workflow_dispatch"
+else:
+    has_dispatch = "workflow_dispatch" in (triggers or {})
 if not has_dispatch:
     print(f"LINT-FAIL {path}: REQUIRED workflow lost workflow_dispatch trigger")
     sys.exit(1)

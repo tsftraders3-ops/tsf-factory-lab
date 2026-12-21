@@ -186,9 +186,16 @@ jobs:
             echo "::error::integration ref moved during the merge job ($BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
             exit 1
           fi
-          git apply --check /tmp/train-in/merge-train.patch
-          git apply /tmp/train-in/merge-train.patch
-          git add -A
+          # Blind-Critic round-9 (P1): a ZERO-SIZE patch is an explicit NO-OP
+          # (empty merge train) — `git apply --check` on empty input dies with
+          # 'No valid patches in input' and fails an otherwise clean cycle.
+          if [ ! -s /tmp/train-in/merge-train.patch ]; then
+            echo "::notice::merge-train patch is EMPTY — no-op cycle (nothing staged; gate+publish proceed on the unpatched base)"
+          else
+            git apply --check /tmp/train-in/merge-train.patch
+            git apply /tmp/train-in/merge-train.patch
+            git add -A
+          fi
           echo "patched tree ready for the trusted gate"
 
       - name: Reject .github riders (destination-aware, trusted surface)
@@ -259,13 +266,27 @@ jobs:
           fi
           cp telemetry/ledger.jsonl /tmp/folded-ledger.jsonl
           rm -f telemetry/ledger.jsonl   # BEFORE checkout-B: the untracked ledger would abort the checkout (round-7)
+          # Blind-Critic round-9 (P2): on a FAILED-gate cycle the apply step
+          # already staged the (rejected) patch into the INDEX and worktree —
+          # `git checkout -B telemetry-persist` would REFUSE ("local changes
+          # would be overwritten") and the refusal was silently ignored,
+          # after which the ledger commit captured the staged patch and the
+          # non-FF push could corrupt telemetry if it ever succeeded. Fix:
+          # hard-reset the tree back to the immutable base (the patch lives
+          # on in the run artifact) and clean untracked leftovers, so the
+          # telemetry checkout starts from a CLEAN tree; checkout failures
+          # now FAIL LOUDLY.
+          git reset -q --hard "${MERGE_BASE_SHA:?}" || { echo '::error::telemetry persist: hard reset to the immutable base failed' >&2; exit 1; }
+          git clean -qfd 2>/dev/null || true
           git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || true
           git config user.name "tsf-opencode-bot" || true
           git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
-            git checkout -q -B telemetry-persist origin/telemetry
+            git checkout -q -B telemetry-persist origin/telemetry \
+              || { echo '::error::telemetry persist: checkout -B refused (dirty tree despite reset?)' >&2; exit 1; }
           else
-            git checkout -q -B telemetry-persist
+            git checkout -q -B telemetry-persist \
+              || { echo '::error::telemetry persist: checkout -B refused' >&2; exit 1; }
           fi
           mkdir -p telemetry
           cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl

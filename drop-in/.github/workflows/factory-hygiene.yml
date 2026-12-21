@@ -52,6 +52,22 @@ jobs:
       - name: Workflow lint (silent-trigger killer)
         run: bash .github/scripts/workflow_lint.sh
 
+      - name: Ensure hygiene labels exist (idempotent, failures surfaced)
+        # Blind-Critic round-9 (P3): issue filing used --label P0-blocker/
+        # factory:hygiene/factory:regression with `|| true`, but nothing
+        # created those labels — gh fails on nonexistent labels, the failure
+        # was masked, and the P0 alert existed only in the log. Create them
+        # idempotently FIRST; only the label pre-create keeps || true (it is
+        # idempotent), the issue create itself no longer masks failures.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          for label in "P0-blocker" "factory:hygiene" "factory:regression"; do
+            gh label create "$label" --color "D73A4A" --description "factory hygiene alert" --force 2>/dev/null \
+              || echo "::notice::label '$label' could not be created (exists? perms?) — issue filing may fail visibly next"
+          done
+
       - name: Dispatchability heartbeat (deduped, non-starving)
         if: ${{ !cancelled() }}   # lint failure must not skip the registration check (round-8)
         env:
@@ -71,9 +87,12 @@ jobs:
               if gh issue list --state open --limit 200 --json title --jq '.[].title' | grep -qF "$TITLE"; then
                 echo "open issue already exists for ${wf} — not re-filing (dedupe)"
               else
+                # round-9: issue-create failure is NO LONGER masked — a
+                # failed P0 filing must be visible in the step conclusion.
                 gh issue create --title "$TITLE" \
                   --body "Nightly heartbeat found ${wf} not registered. Check YAML validity on the default branch (see FORENSIC_AUDIT_PHASE1 / workflow_lint.sh)." \
-                  --label "P0-blocker" --label "factory:hygiene" || true
+                  --label "P0-blocker" --label "factory:hygiene" \
+                  || echo "::error::issue filing FAILED for ${wf} (labels exist? permissions?) — P0 is in this log line"
               fi
               missing=1
             fi
@@ -114,7 +133,9 @@ jobs:
             if gh issue list --state open --limit 200 --json title --jq '.[].title' | grep -qF "$TITLE"; then
               echo "open regression issue exists — not re-filing (dedupe)"
             else
-              gh issue create --title "$TITLE" --body-file /tmp/regression-body.md --label "factory:regression" || true
+              # round-9: regression-issue failure surfaced, not masked.
+              gh issue create --title "$TITLE" --body-file /tmp/regression-body.md --label "factory:regression" \
+                || echo "::error::regression issue filing FAILED (labels exist? permissions?) — see report above"
             fi
             exit 1
           fi
