@@ -139,6 +139,11 @@ def _lex_kotlin(text: str, drop_templates: bool) -> str:
                     if not drop_templates:
                         out.append(text[j])
                     j += 1
+                # Round-16 (P3): separator after $var, matching ${...} —
+                # "$demo/$count" previously scanned as ONE token 'democount'
+                # (flagged) while the equivalent "${demo}${count}" did not.
+                if not drop_templates:
+                    out.append(" ")
                 i = j; continue
             if c == "\n":  # round-9: raw strings keep their newlines
                 out.append("\n")
@@ -159,6 +164,11 @@ def _lex_kotlin(text: str, drop_templates: bool) -> str:
                     if not drop_templates:
                         out.append(text[j])
                     j += 1
+                # Round-16 (P3): separator after $var, matching ${...} —
+                # "$demo/$count" previously scanned as ONE token 'democount'
+                # (flagged) while the equivalent "${demo}${count}" did not.
+                if not drop_templates:
+                    out.append(" ")
                 i = j; continue
             i += 1
         elif m == "char":
@@ -394,22 +404,34 @@ def load_contract(path: Path = CONTRACT_PATH) -> dict:
     # Round-14/15 (P3): directory entries need at least TWO components and
     # a trailing slash — "native" (round-14) and "native/" (round-15) both
     # raw-prefix allow-list an entire tree; single files stay allowed.
+    # Round-16 (P2): a legitimate SINGLE-FILE exception (a .kt/.java path)
+    # previously RAISED ValueError — "contains '/' and doesn't end in '/'"
+    # treated it as a malformed directory entry and crashed the gate.
+    # File entries are now valid: exact-match single-file exceptions.
     dirlike = [x for x in ap if x.endswith("/")]
     too_short = [x for x in dirlike if len([c for c in x.rstrip("/").split("/") if c]) < 2]
-    no_slash = [x for x in ap if "/" in x and not x.endswith("/")]
-    problems = too_short + no_slash
+    filelike = [x for x in ap if "/" in x and not x.endswith("/")]
+    bad_files = [x for x in filelike if not (x.endswith(".kt") or x.endswith(".java"))]
+    problems = too_short + bad_files
     if problems:
         raise ValueError(
             f"allow_paths entries invalid: {problems} — directory entries need "
-            f">=2 path components and a trailing '/' (raw-prefix matching "
-            f"over-allows otherwise)")
+            f">=2 path components and a trailing '/'; single-file exceptions "
+            f"must end in .kt/.java (exact-match, honored by _allowed)")
     return contract
 
 
 def _allowed(rel: str, allow: set) -> bool:
     # Round-13 (P3): component-boundary matching — a directory entry
     # "a/b/" must not allow-list "a/btestdata/x" via raw startswith.
-    return any(rel.startswith(a) for a in allow)
+    # Round-16 (P2): single-FILE entries (ending .kt/.java) are honored as
+    # EXACT matches (one preview-fixture file, not its whole directory).
+    for a in allow:
+        if a.endswith("/") and rel.startswith(a):
+            return True
+        if not a.endswith("/") and rel == a:
+            return True
+    return False
 
 
 def scan_violations(tree_root: str, contract: dict) -> list[dict]:
@@ -563,6 +585,10 @@ _VALUE_CONTEXT_PREV = {
     "by", "in", "is", "as", "to", "until", "downTo", "step",
     "&&", "||", "?:", "return@",
 }
+# Round-16 (P2): scope functions whose plain-dot receiver chains are value
+# contexts (`foo.let { X() }`); anything else after `.` is a member CALL.
+_SCOPE_INTRODUCERS = {"let", "run", "apply", "also", "with",
+                     "takeIf", "takeUnless"}
 # Round-11 (P1): multi-character operators are single tokens — the old
 # tokenizer split `==` into two `=` tokens so the SECOND `=` became the
 # prev-token and `x == TsfStore(kv)` satisfied a construction binding.
@@ -666,13 +692,29 @@ def _enclosing_block_context(tokens: list, idx: int) -> int:
 def _controlling_kw_context(tokens: list, idx: int, keywords: tuple) -> int:
     """Round-13 (P1): scan backward from the arm keyword's position for its
     CONTROLLING if/when/else and evaluate the controller's own context —
-    else/when-arm expressions inherit it. Depth-free: the if/when header
-    immediately encloses the arm in real Kotlin; a keyword nested inside a
-    PRECEDING arm's expression resolves conservatively (0) via the arm
-    recursion, never a false accept."""
+    else/when-arm expressions inherit it.
+    Round-16 (P1): the NEAREST-keyword scan matched keywords NESTED inside
+    a preceding arm's expression — `if(a) (if(b) x) else X()` resolved
+    the WRONG controller (the inner if) and passed a discarded statement,
+    while the legitimate `val c = if(a) (if(b) x else y) else X()` failed.
+    The scan now SKIPS balanced ()/[]/{} groups, so only a depth-0 keyword
+    can be the controller; a keyword at group depth resolves conservatively
+    (0) via the arm recursion, never a false accept."""
     j = idx - 1
+    balance = 0
     while j >= 0:
         t = tokens[j]
+        if balance > 0:
+            if t in "([{":
+                balance -= 1
+            elif t in ")]}":
+                balance += 1   # nested closers count — else the matching opener over-closes
+            j -= 1
+            continue
+        if t in ")]}":
+            balance += 1
+            j -= 1
+            continue
         if t in keywords:
             return _block_value_context(tokens, j)
         j -= 1
@@ -689,11 +731,14 @@ def _block_value_context(tokens: list, idx: int) -> int:
         return 0
     prev = tokens[idx - 1]
     if prev in ("else", "->"):
-        # Round-13 (P1): an else-arm / when-arm inherits the CONTROLLING
-        # if/when's context — a statement-position `if (x) a else X()`
+        # Round-13 (P1) + round-16 (P1): an else-arm / when-arm inherits the
+        # CONTROLLING if/when's context — a statement-position `if (x) a else X()`
         # previously passed (the local `else` token was blindly accepted,
         # letting a build-and-drop construction satisfy a binding).
-        return _controlling_kw_context(tokens, idx - 1, ("if", "when", "else"))
+        # Round-16: the keyword tuple drops "else" — a depth-0 `else` behind
+        # an arm is the PREVIOUS ARM'S INTRODUCER, never the controller; the
+        # balance-skipping scan resolves the true if/when header.
+        return _controlling_kw_context(tokens, idx - 1, ("if", "when"))
     if prev.startswith("return@"):
         # Round-15 (P1): `return@label X()` inherits the enclosing LAMBDA's
         # context — `fun f() { run { return@run X() } }` previously passed
@@ -709,6 +754,14 @@ def _block_value_context(tokens: list, idx: int) -> int:
     # call/index results walked backward).
     if prev == "." and idx >= 3 and tokens[idx - 2] == "?":
         return _chain_value_context(tokens, idx - 2)
+    # Round-16 (P2): plain `.` receiver scope calls — `val c = foo.let { X() }`
+    # / `foo.run { ... }` — resolve through the chain head like the `?.let`
+    # form. Only SCOPE-INTRODUCER identifiers at this position walk the
+    # chain: the direct `x.TsfStore(kv)` member call (prev == ".", symbol
+    # NOT an introducer) still REJECTS below/at the fallthrough.
+    if prev == "." and idx >= 2 and tokens[idx] in _SCOPE_INTRODUCERS \
+            and tokens[idx - 2].isidentifier():
+        return _chain_value_context(tokens, idx - 1)
     # comparisons / ranges REJECT (round-11): `x == X()` is not a binding.
     if prev in ("==", "!=", ">=", "<=", ".."):
         return 0
@@ -742,7 +795,9 @@ def _block_value_context(tokens: list, idx: int) -> int:
         if tok_k == "->":
             # Round-15 (P1): a BRACED when-arm `when(x){ 1 -> { X() } }` —
             # the block inherits the controlling when/if's context.
-            return _controlling_kw_context(tokens, k, ("when", "if", "else"))
+            # Round-16: no "else" in the tuple (previous-arm introducers
+            # are not controllers; balance-skipping finds the header).
+            return _controlling_kw_context(tokens, k, ("when", "if"))
         # case C — `{` directly preceded by a value token (lambda literal).
         return 1 if tok_k in _VALUE_CONTEXT_PREV or tok_k.startswith("return@") else 0
     if prev == ")":
@@ -927,8 +982,12 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
         # never saw. Any dynamic form is a violation demanding manual audit.
         for m in re.finditer(r"include\s*\(([^)]*)\)", text):
             args = m.group(1)
-            # keep only quoted literals; anything else in the arg list is dynamic
-            leftovers = re.sub(r"['\"][^'\"]*['\"]\s*,?\s*", "", args).strip().rstrip(",")
+            # keep only quoted literals; anything else in the arg list is dynamic.
+            # Round-16 (P1): quoted spans CONTAINING '$' are NOT literals —
+            # include("$m") / include("${root}:x") are interpolated paths that
+            # the old sub-regex stripped wholesale, so they produced neither a
+            # module NOR a DYNAMIC_INCLUDE flag (zero gaps for unowned modules).
+            leftovers = re.sub(r"['\"][^'\"$]*['\"]\s*,?\s*", "", args).strip().rstrip(",")
             if leftovers:
                 missing.append(
                     f"DYNAMIC_INCLUDE:{settings} — non-literal include args "
@@ -953,8 +1012,12 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
         for m in re.finditer(r"include\s*\(([^)]*)\)", text):
             for q in re.finditer(r"['\"]([^'\"]+)['\"]", m.group(1)):
                 mod = q.group(1)
-                if mod.startswith(":"):
-                    modules.append(mod)
+                if "$" in mod:
+                    continue  # interpolated path — flagged DYNAMIC_INCLUDE above
+                # Round-16 (P1): normalize the optional leading ':' —
+                # include("evil") previously produced NO module (and no
+                # dynamic flag), passing an unowned module silently.
+                modules.append(mod if mod.startswith(":") else ":" + mod)
         if not modules:
             missing.append(f"SETTINGS_PARSE_EMPTY:{settings} (no includes parsed — fix the parser or the file)")
             continue
@@ -1749,6 +1812,93 @@ class SelfTest(unittest.TestCase):
         self.assertNotIn("FakePlayer", code)
         self.assertNotIn("StubLoader", code)
         self.assertIn("RealImpl", code)
+
+    # ---------- round-16 regressions ----------
+
+    def test_nested_controller_if_resolves_correctly(self):
+        # Round-16 (P1): the nearest-keyword scan matched if/else NESTED in a
+        # preceding arm's expression — the wrong controller decided.
+        import tempfile
+        CASES = [
+            ("val c = if (a) (if (b) x else y) else TsfStore(kv)", True, "legit nested arm"),
+            ("if (a) (if (b) x) else TsfStore(kv)", False, "discarded nested statement"),
+            ("val h = when (a) { 1 -> (if (b) x) else -> TsfStore(kv) }", True, "when-arm with nested if"),
+        ]
+        for code, expect, label in CASES:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text(code + "\n", encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                problems = check_required_bindings(contract, repo_root=str(Path(td)))
+                got = (len(problems) == 0)
+                self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code!r})")
+
+    def test_plain_dot_receiver_scope_calls(self):
+        # Round-16 (P2): `foo.let { X() }` / `foo.run { ... }` are value
+        # contexts through the plain-dot receiver chain; `x.TsfStore(kv)`
+        # member calls still REJECT.
+        import tempfile
+        CASES = [
+            ("val c = foo.let { TsfStore(kv) }", True, "plain .let receiver"),
+            ("val c = foo.run { TsfStore(kv) }", True, "plain .run receiver"),
+            ("val z = x.TsfStore(kv)", False, "member call still rejects"),
+        ]
+        for code, expect, label in CASES:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text(code + "\n", encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                problems = check_required_bindings(contract, repo_root=str(Path(td)))
+                got = (len(problems) == 0)
+                self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code!r})")
+
+    def test_allow_paths_single_file_exception(self):
+        # Round-16 (P2): a single-file exception (.kt path with no trailing
+        # slash) is a valid EXACT-match entry, not a malformed directory.
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as td:
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                os.makedirs("native/feature/core/src/main", exist_ok=True)
+                Path("native/feature/core/src/main/Preview.kt").write_text(
+                    "val p = StubPlayer()\n", encoding="utf-8")
+                Path("native/feature/core/src/main/Other.kt").write_text(
+                    "val q = StubPlayer()\n", encoding="utf-8")
+                contract = {"forbidden_symbols": [], "forbidden_patterns": [],
+                            "allow_paths": ["native/feature/core/src/main/Preview.kt"]}
+                vs = scan_violations("native/feature/core/src/main", contract)
+                files = {v["file"] for v in vs}
+                self.assertNotIn("native/feature/core/src/main/Preview.kt", files)
+                self.assertIn("native/feature/core/src/main/Other.kt", files)
+            finally:
+                os.chdir(prev)
+
+    def test_ownership_colonless_and_interpolated_includes(self):
+        # Round-16 (P1): include("evil") (no colon) previously produced NO
+        # module and NO dynamic flag; include("$m") was stripped as a literal.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            s = Path(td) / "settings.gradle.kts"
+            s.write_text('include(":app")\ninclude("evil")\n', encoding="utf-8")
+            gaps = check_ownership([s], ["native/app/"], [])
+            self.assertTrue(any("UNOWNED_MODULE:evil" in g for g in gaps), gaps)
+            s.write_text('include(":app")\ninclude("$m")\n', encoding="utf-8")
+            gaps = check_ownership([s], ["native/app/"], [])
+            self.assertTrue(any("DYNAMIC_INCLUDE" in g for g in gaps), gaps)
+            s.write_text('include(":app")\n', encoding="utf-8")
+            gaps = check_ownership([s], ["native/app/"], [])
+            self.assertEqual(gaps, [], gaps)
+
+    def test_var_shorthand_interpolation_gets_separator(self):
+        # Round-16 (P3): "$demo/$count" scans as TWO tokens (demo, count) —
+        # consistent with the "${demo}${count}" form — not one fused token.
+        code = strip_comments_and_strings('val t = "$demo/$count"\n')
+        self.assertIn("demo", code)
+        self.assertIn("count", code)
+        self.assertNotIn("democount", code)
 
 
 def run_selftest() -> int:

@@ -239,12 +239,15 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # fabricated non-canonical IDs (done M999) beyond the M000-M079 corpus.
     # Round-15 (P2): a 'done' id counts ONLY if its digest SECTION exists —
     # done-lines without digests were counted as completed specs.
+    # Round-16 (P2): the section match is HEADING-ONLY — the old union with
+    # a bare any-mention regex let one index line listing 'M000 … M079'
+    # fabricate full completion with no digest sections at all.
     ENTRIES="$(python3 - <<'PYX'
 import re
 try:
     done = set(re.findall(r'^done (M0[0-7][0-9])$', open('bench/worklog/PROGRESS.md').read(), re.M))
     digest = open('bench/worklog/digest.md').read()
-    sections = set(re.findall(r'^#+ .*?(M0[0-7][0-9])', digest, re.M)) | set(re.findall(r'(M0[0-7][0-9])', digest))
+    sections = set(re.findall(r'^#+ .*?(M0[0-7][0-9])', digest, re.M))
     print(len(done & sections))
 except Exception:
     print(0)
@@ -300,14 +303,18 @@ if [ "$VARIANT" = "pool" ]; then
     # Round-15 (P1): a probe-level parse failure / timeout is a FAILED leg —
     # a truncated probe parsed to free_limit=0/tok_in=0 was previously
     # indistinguishable from a live pool and the driver exited 0.
+    # Round-16 (P2): a CRASHED probe (rc != 0, no free-limit event, events
+    # > 0 — CLI/model failure after the first event) is ALSO a failed leg —
+    # the main-session guard above already applied this rule; a probe must
+    # not manufacture pool-independence evidence from a crash.
     SPF="$(field "$SM" "1 if d.get('parse_failed') else 0")"; SPF="${SPF:-0}"
     SEV="$(field "$SM" "d.get('events',0)")"; SEV="${SEV:-0}"
-    if [ "$SPF" = "1" ] || [ "$SRC" = "124" ] || [ "$SEV" = "0" ]; then
-      emit pool switch_probe_failed "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"parse_failed\":$SPF,\"events\":$SEV"
-      echo "POOL-B FAILED switch probe rc=$SRC parse_failed=$SPF events=$SEV — failing the leg"
+    SFL="$(field "$SM" "1 if d.get('free_limited') else 0")"; SFL="${SFL:-0}"
+    if [ "$SPF" = "1" ] || [ "$SRC" = "124" ] || [ "$SEV" = "0" ] || { [ "$SRC" -ne 0 ] && [ "$SFL" != "1" ]; }; then
+      emit pool switch_probe_failed "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"parse_failed\":$SPF,\"events\":$SEV,\"free_limit\":$SFL"
+      echo "POOL-B FAILED switch probe rc=$SRC parse_failed=$SPF events=$SEV free_limit=$SFL — failing the leg"
       exit 1
     fi
-    SFL="$(field "$SM" "1 if d.get('free_limited') else 0")"; SFL="${SFL:-0}"
     STIN="$(field "$SM" "(d.get('tokens') or {}).get('input',0)")"; STIN="${STIN:-0}"
     STOOLS="$(field "$SM" "d.get('tool_calls',0)")"; STOOLS="${STOOLS:-0}"
     emit pool switch_sustained_probe "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"free_limit\":$SFL,\"tok_in\":$STIN,\"tool_calls\":$STOOLS,\"turn_s\":$(( S1 - S0 ))"
@@ -329,14 +336,15 @@ if [ "$VARIANT" = "pool" ]; then
     CRC=$?; C1="$(date +%s)"
     CM="$(parse_session "$DIR/probe-ctrl.jsonl")"
     # Round-15 (P1): same parse/timeout guard for the control probe.
+    # Round-16 (P2): same crashed-probe rule as the switch probe.
     CPF="$(field "$CM" "1 if d.get('parse_failed') else 0")"; CPF="${CPF:-0}"
     CEV="$(field "$CM" "d.get('events',0)")"; CEV="${CEV:-0}"
-    if [ "$CPF" = "1" ] || [ "$CRC" = "124" ] || [ "$CEV" = "0" ]; then
-      emit pool control_probe_failed "\"model\":\"$MODEL\",\"rc\":$CRC,\"parse_failed\":$CPF,\"events\":$CEV"
-      echo "POOL-C FAILED control probe rc=$CRC parse_failed=$CPF events=$CEV — failing the leg"
+    CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
+    if [ "$CPF" = "1" ] || [ "$CRC" = "124" ] || [ "$CEV" = "0" ] || { [ "$CRC" -ne 0 ] && [ "$CFL" != "1" ]; }; then
+      emit pool control_probe_failed "\"model\":\"$MODEL\",\"rc\":$CRC,\"parse_failed\":$CPF,\"events\":$CEV,\"free_limit\":$CFL"
+      echo "POOL-C FAILED control probe rc=$CRC parse_failed=$CPF events=$CEV free_limit=$CFL — failing the leg"
       exit 1
     fi
-    CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
     CTIN="$(field "$CM" "(d.get('tokens') or {}).get('input',0)")"; CTIN="${CTIN:-0}"
     emit pool control_sustained "\"model\":\"$MODEL\",\"rc\":$CRC,\"free_limit\":$CFL,\"tok_in\":$CTIN,\"turn_s\":$(( C1 - C0 ))"
     echo "POOL-C sustained control $MODEL rc=$CRC free_limit=$CFL tok_in=$CTIN"

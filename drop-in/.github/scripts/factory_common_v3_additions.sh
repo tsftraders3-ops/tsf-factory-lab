@@ -113,7 +113,11 @@ PY
 )"
   assert_subagent_model "$fallback" || return 2
   local scout_dir=".opencode/agent"
-  mkdir -p "$scout_dir"
+  # Round-16 (P3): a failed mkdir or an unwritable scout file previously
+  # ended in an unconditional success echo — callers run via `bash -c`
+  # without -e, so the session ran with NO scout (and no fallback) while
+  # the step stayed green. Every write is now checked.
+  mkdir -p "$scout_dir" || { echo "::error::scout harness mkdir FAILED: $scout_dir" >&2; return 1; }
   for which in scout scout-fallback; do
     local m="$model"
     [ "$which" = "scout-fallback" ] && m="$fallback"
@@ -138,6 +142,10 @@ return a compact factual digest per file (key numbers, names, and the exact
 lines that matter). You never edit files. You never run commands. You report
 facts only, no opinions.
 EOF
+    if [ ! -s "$scout_dir/$which.md" ]; then
+      echo "::error::scout harness write FAILED: $scout_dir/$which.md" >&2
+      return 1
+    fi
   done
   echo "scout sub-agent harness written: $scout_dir/scout.md (model=$model) + $scout_dir/scout-fallback.md (model=$fallback)"
 }

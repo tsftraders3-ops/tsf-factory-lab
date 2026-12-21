@@ -32,7 +32,10 @@ just reading code.
 | 10 | 50805786482 | **P0=3 P1=4 P2=6 P3=3** | My round-9 fixes introduced the next generation of holes: the claim step died on identity-less fresh runners (commit-tree with no git ident); the tokenless build gate shared a runner with the tokened publish (Gradle code could tamper with the publish-time scripts/hooks); the orchestrator gate's stdin-python could import a patch-planted repo-root yaml.py; the !cancelled patch export was pointless because the gate job still required success(); the telemetry seed could fail unauthenticated and the persist would overwrite history; local release via the owner=='local' shortcut collapsed the CAS mutex; the smoke bind intent lacked SERVICE_INTERFACE; classifier over/under-accepts (statement run-lambda, lazy(NONE){}, blanket ':'); usage modes fail-open; workflow_call false-rejected; report() rework floats; heartbeat exit 0; e4c shared worklog across pool probes |
 | 11 | 50809308584 | **P0=0 P1=4 P2=11 P3=7** | P0 class cleared. New P1s: the orchestrator never excluded `.opencode/` from its merge patch (scout-harness riders published); the orchestrator had NO build verification before publishing the merge train (textual gate only — a compile-breaking merge could poison every lane's next base); the telemetry seed misread fetch rc semantics (absent branch exits 128 not 2 — fresh installs could never bootstrap); the construction classifier accepted `x == TsfStore(kv)` (the tokenizer split `==` into two `=` tokens). Plus 11 P2s incl. the run-id lease key that never contended across runs, hollow contracts gating green, typed null-host evasions, lowercase-concat placeholder evasions, uses+runs-on lint gap, lost ISO-8601 telemetry rows, hollow-graph smoke, and 7 P3s |
 | 12 | 50812805578 | **P0=0 P1=1 P2=14 P3=11** | P0 stayed clear; ONE P1 left — my own round-11 ls-remote probe died under GitHub's default `bash -eo pipefail` shell (a failing absent-branch probe exited the step before the rc capture, so fresh installs could never bootstrap telemetry). 14 P2s incl. the classifier rejecting `foo?.let{}`/nested-`run`/trailing-lambda value contexts, placeholder suffix/underscore evasions (playerfake/_fakeplayer), wrong-package service satisfaction, epoch-mis-sorted timestamps + missing-metric dilution, package-form shadow modules (yaml/__init__.py), orchestrator missing the worker's session_started guard + build gate lease orphaning, e4c parser-failure masking, empty `schedule: []` linting green |
-| 13 | (see below) | verification of the round-12 fix commit | — |
+| 13 | 50815714889 | **P0=0 P1=3 P2=11 P3=6** | manifest exact final-component match (SomeOtherService/PlaybackServiceX decoys satisfied required services); statement-position if/else/when constructions passed the binding check (arm-context recursion); report() median-of-empty crashed the hygiene job. P2s: member-call/declaration satisfying call bindings; sweep re-probe rc semantics; worker lease-cleanup job (gate-failure lease orphaning); telemetry always(); ledger.jsonl→sidecar conversion; rl/mc denominators; scout fallback tier-assert; rename-status shadow regex; trigger value shapes; artifact attempt-suffix; e4c parse_failed | 
+| 14 | 50818799898 | **P0=0 P1=1 P2=7 P3=9** | ignored-file rider bypass: a session's `git add -f` of an ignored root yaml.py evaded every rider/shadow check while the file executed on the tokened runner (force-stage fix in all 4 apply sites). P2s: age/SHA split reads; apply(from=) dynamic; REQUIRED_WORKFLOWS set-but-empty; stored per-100k poison; truncated sessions fail the leg. P3s: TTL all-zero forms; nonce stored as sha256; single-component allow_paths; direct-child manifest; *.so/*.pyd shadows; scout-fallback prompts | 
+| 15 | 50821666694 | **P0=5 P1=4 P2=8 P3=4** | REGRESSIONS from my own round-14 repairs: unterminated quotes in the SHADOW_BIN lines (rider steps always syntax-failed); orchestrator gate read the wrong env var; the session-job release step executed session-writable claim_task.sh WITH a token. P1s: return@label/braced-when classifier; ts_quarantined rows poisoned the streak they were flagged against; pool probes lacked parse guards; relative-subpackage manifest | 
+| 16 | 50824689003 | **P0=0 P1=6 P2=8 P3=6** | P0 cleared by the round-15 repairs. P1s: `_controlling_kw_context` matched keywords NESTED in a preceding arm's expression (wrong controller — false pos AND false neg); ownership ignored colonless `include("evil")` and stripped interpolated `include("$m")` as literals (zero gaps for unowned modules); lease-cleanup required `session_started` so PRE-session failures (SDK/model/lint — after the claim) orphaned the lease for 220 min; the "tokenless" gate left `ACTIONS_RUNTIME_TOKEN` readable by patched code; no global model-SESSION cap (3 concurrent sessions possible vs the evidenced ≤2); the migration guide never stated scheduled workflows must live on the DEFAULT branch. P2s: plain `.let`/`.run` receivers rejected; single-file allow_paths crashed the gate; all-or-nothing ledger conversion + source deletion; fold top-level glob + unconditional rc 0; prune `0000` TTL; e4c any-mention entries + crashed-probe misclassification. P3s: TTL<max-path; $var fusion; garbage-metric zeroing; streak stable-sort ties; scout-write checks; asset word-splitting |
 
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
@@ -122,6 +125,88 @@ Placeholder/TODO rules; misspelled-trigger lint fail proven live).
 Round 13 is the verification pass over the round-12 fix commit; its verdict
 and any further fix rounds are appended below. Convergence at 0 P0 / 0 P1 is
 claimed ONLY when a completed verification round's artifact says so.
+
+### Rounds 13-16 record
+
+Round 13 (run 50815714889) → P0=0 P1=3 P2=11 P3=6 → fixed in `3b791a4`
+(manifest decoy match, arm-context recursion, median-of-empty; selftests 41
+> green, real-tree calibration stable 38). Round 14 (run 50818799898) →
+P0=0 P1=1 P2=7 P3=9 → fixed in `c463bdd` (the ignored-file rider bypass
+was the P1 — force-staging in all 4 apply sites; nonce now stored as sha256
+hash in the lease body). Round 15 (run 50821666694) → **P0=5 P1=4 P2=8
+P3=4 — regressions from my own round-14 repairs** (unterminated quotes in
+the SHADOW_BIN rider lines; the session-job release step executing
+session-writable claim_task.sh WITH a token) → fixed in `7dd8214` (the
+fresh-runner lease-cleanup job replaced every in-session release path;
+selftests 43 green). Round 16 (run 50824689003, verdict artifact
+`blind-critic-round16`) → **P0=0 P1=6 P2=8 P3=6** → the round-16 fix
+batch below.
+
+### Round-16 fix chain (all six P1s + the mechanical P2/P3s)
+
+28. **Nested-controller resolution (P1-R16)** → `_controlling_kw_context`
+    now SKIPS balanced ()/[]/{} groups while scanning for the controlling
+    if/when (nested closers increment the balance; the keyword tuple drops
+    `else` — a depth-0 `else` behind an arm is the PREVIOUS arm's introducer,
+    never the controller). `if(a) (if(b) x) else X()` rejects;
+    `val c = if(a) (if(b) x else y) else X()` and when-arms with
+    preceding else-arms pass. Selftested per case.
+29. **Ownership fail-closed gaps (P1-R16)** → include arguments containing
+    `$` are NOT literals (interpolated paths flag DYNAMIC_INCLUDE);
+    colonless literals normalize with the leading `:` (include("evil") →
+    UNOWNED_MODULE:evil, no longer invisible). Selftested.
+30. **Lease cleanup on ANY failure (P1-R16)** → the `session_started == '1'`
+    condition dropped from lease-cleanup: pre-session failures (SDK download,
+    model assert, lint) all occur AFTER the claim and previously orphaned
+    the stable lane lease for the 220-min TTL. Safety unchanged: the release
+    is ownership-checked — a run that never claimed gets a REFUSED (masked)
+    release, never another run's lease.
+31. **True zero-token gate env (P1-R16)** → both tokenless build gates run
+    under `env -i` whitelists (PATH/HOME/JAVA_HOME/ANDROID_HOME/
+    ANDROID_SDK_ROOT/GRADLE_USER_HOME/RUNNER_TEMP/LANG) — GitHub-hosted
+    runners inject ACTIONS_RUNTIME_TOKEN into every step and patched
+    Gradle code could read it via System.getenv; `env -u GH_TOKEN…` was not
+    a zero-token env.
+32. **Repository-wide model-session cap (P1-R16)** → the worker `session`
+    job and the orchestrator `merge` job share the job-level concurrency
+    group `opencode-model-session` (cancel-in-progress: false): overlapping
+    factory crons (01:13 audio + 01:23 orchestrator + 02:37 ui-core) can no
+    longer stack three concurrent sessions against the evidenced ≤2
+    envelope; overlaps queue and run in order.
+33. **Default-branch rollout requirement (P1-R16)** → AGENT1_MIGRATION_GUIDE
+    R0.3: GitHub fires `schedule:` only from the repository DEFAULT branch —
+    the guide now demands landing the workflows on the default branch (or
+    making native-kotlin-compose default) and force-verifying one scheduled
+    firing per workflow before trusting the nightly cadence; the guide's
+    three workflow-desyncs (ledger lives on the `telemetry` branch, merged
+    SHA crosses as a JOB OUTPUT not GITHUB_ENV, selftest count 48 not 21,
+    the @Ignore'd template was removed in round-13) are corrected.
+34. **P2/P3 batch** → plain `.let`/`.run` receiver chains resolve through
+    the chain head (member calls still reject; `_SCOPE_INTRODUCERS`);
+    single-file allow_paths entries (.kt/.java) are exact-match exceptions,
+    not ValueErrors; the orchestrator ledger→sidecar conversion is
+    per-LINE tolerant (parseable rows kept, source never deleted, warning
+    compares input lines to output rows); fold rglobs subdirectories and
+    exits non-zero on zero-rows-all-bad; prune TTL positive-validation
+    (0000 rejected); e4c digest counting is heading-only and crashed
+    probes fail the leg; `$var` interpolation emits separators; garbage
+    telemetry metrics are POPPED (not zeroed); the streak orders by
+    (epoch, ledger position); write_scout_agent checks every write;
+    release-asset deletion is line-wise with surfaced failures.
+
+**Live verification of the round-16 batch (all before the round-17
+submission):** verify_wiring selftests 43 → **48/48 green** (5 new isolated
+regression tests); telemetry selftests 12 → **15/15 green** (3 new);
+claim_task selftest PASS; workflow_lint green on all three drop-in workflows
+plus REQUIRED dispatchability; bash -n on every touched script; **real-tree
+calibration identical before/after the batch: 38 wiring violations (the
+genuine DemoCatalog debt), 0 binding / 0 manifest / 0 ownership problems** —
+zero drift from the classifier and ownership changes; **the live lease CAS
+race drill re-run green against the real remote** (T1 CAS + server-side
+rejection of the rogue overwrite; T2 two simultaneous claims → exactly one
+winner; T3 git branch -r clean; T4 zero workflows fired by the custom-ref
+pushes, API-verified: total_runs unchanged at 28; T5 nonce-authorized
+releases + zero leftover refs).
 
 ### Round-12 fix chain (the P1 + headline P2s)
 

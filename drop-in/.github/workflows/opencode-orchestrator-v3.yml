@@ -56,6 +56,13 @@ concurrency:
 
 jobs:
   merge:
+    # Round-16 (P1-5): joins the worker `session` job's repository-wide
+    # opencode-model-session group — overlapping factory crons previously
+    # stacked THREE concurrent model sessions (violating the evidenced
+    # ≤2 envelope). One shared group caps concurrent sessions at 1.
+    concurrency:
+      group: opencode-model-session
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 165
     outputs:
@@ -269,11 +276,21 @@ jobs:
         # worker lane patches get — driven by lanes.json build_command, on
         # this disposable tokenless runner (whatever the patched Gradle code
         # tampers with dies with this runner).
+        # Round-16 (P1-4): whitelist environment — hosted runners inject
+        # ACTIONS_RUNTIME_TOKEN into every step; `env -u GH_TOKEN ...` left
+        # it readable by patched code. env -i keeps only the build's known
+        # needs (PATH/HOME/JDK/Android/Gradle/RUNNER).
         run: |
           set -euo pipefail
           CMD="$(python3 -I -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
-          echo "tokenless build gate: ${CMD}"
-          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
+          echo "tokenless build gate (whitelist env): ${CMD}"
+          env -i \
+            PATH="$PATH" HOME="$HOME" \
+            JAVA_HOME="${JAVA_HOME:-}" ANDROID_HOME="${ANDROID_HOME:-}" \
+            ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-}" \
+            GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-/tmp}" LANG="${LANG:-C.UTF-8}" \
+            bash -c "${CMD}"
 
   publish:
     needs: [merge, gate]
@@ -465,15 +482,21 @@ jobs:
           done
           # Round-13 (P2): downloaded orchestrator-ledger artifacts are
           # ledger.jsonl files — fold only globs *.json. Convert each to a
-          # JSON-array sidecar (bad lines tolerated/skipped) BEFORE the fold.
+          # JSON-array sidecar BEFORE the fold.
+          # Round-16 (P2): per-LINE tolerant conversion — one malformed line
+          # previously raised inside the list comprehension, the WHOLE ledger
+          # converted to zero rows (valid rows silently lost), and `|| rm -f
+          # "$f"` deleted the source BEFORE the zero-rows warning could ever
+          # fire. Parseable rows are kept line-by-line (_p returns None per
+          # bad line); the source is never deleted; the warning compares
+          # non-empty input lines to output rows.
           for f in /tmp/telemetry-in/orch-*/ledger.jsonl; do
             [ -f "$f" ] || continue
-            # Round-15 (P2): per-line tolerant conversion — a NON-EMPTY
-            # ledger that converts to zero rows is a loud warning, not a
-            # silent empty sidecar.
-            python3 -c 'import json,sys;rows=[r for r in (json.loads(l) for l in open(sys.argv[1],encoding="utf-8",errors="ignore") if l.strip()) if isinstance(r,dict)];print(json.dumps(rows))' "$f" > "${f%.jsonl}.json" 2>/dev/null || rm -f "$f"
-            if [ -s "$f" ] && [ -s "${f%.jsonl}.json" ] && [ "$(wc -c < "${f%.jsonl}.json")" -le 3 ]; then
-              echo "::warning::orchestrator ledger $f converted to ZERO rows (all lines unparseable)" >&2
+            python3 -c 'import json,sys; exec("def _p(l):\n    try: return json.loads(l)\n    except Exception: return None"); rows=[_p(l) for l in open(sys.argv[1],encoding="utf-8",errors="ignore") if l.strip()]; print(json.dumps([r for r in rows if isinstance(r,dict)]))' "$f" > "${f%.jsonl}.json" 2>/dev/null || true
+            IN_LINES="$(grep -c -v '^[[:space:]]*$' "$f" 2>/dev/null || true)"; IN_LINES="${IN_LINES:-0}"
+            OUT_ROWS="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "${f%.jsonl}.json" 2>/dev/null || echo 0)"; OUT_ROWS="${OUT_ROWS:-0}"
+            if [ "${OUT_ROWS}" -lt "${IN_LINES}" ]; then
+              echo "::warning::orchestrator ledger $f: converted ${OUT_ROWS}/${IN_LINES} non-empty line(s) — unparseable lines skipped, source kept"
             fi
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true

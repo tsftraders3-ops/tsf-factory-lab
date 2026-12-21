@@ -188,10 +188,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
-            for asset in $(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name'); do
+            # Round-16 (P3): the asset list was word-split and glob-expanded
+            # ($(gh ...) in a for loop) — a name with spaces/glob chars was
+            # split or matched against the worktree and the WRONG (or no)
+            # asset was deleted while `|| true` masked failures. Line-wise
+            # read; delete failures are SURFACED.
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
               if [ "$asset" != "tsf-music-kotlin-debug.apk" ]; then
                 echo "deleting stray release asset: $asset"
-                gh release delete-asset nightly-kotlin-debug "$asset" || true
+                if ! gh release delete-asset nightly-kotlin-debug "$asset"; then
+                  echo "::warning::delete-asset FAILED for '$asset' — surfaced, not masked"
+                fi
               fi
-            done
+            done < <(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name')
           fi

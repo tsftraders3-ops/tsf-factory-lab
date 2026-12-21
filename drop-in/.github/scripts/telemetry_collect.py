@@ -64,7 +64,10 @@ def _row_epoch(r: dict) -> float:
 
 
 def enrich(row: dict) -> dict:
-    """Normalize the Gen-3.5 fields; derive per-100k efficiency at append time."""
+    """Normalize the Gen-3.5 fields; derive per-100k efficiency at append time.
+    Round-16 (P3): garbage numeric fields are POPPED, not zeroed — a
+    'lots' rework_cost_min previously entered the median as a REAL ZERO
+    measurement and diluted the alarm the missing-value exclusion protects."""
     if "model" in row and not isinstance(row.get("model"), str):
         row["model"] = str(row["model"])
     for key in ("rework_cost_min", "invariant_delta", "token_total"):
@@ -72,7 +75,7 @@ def enrich(row: dict) -> dict:
             try:
                 row[key] = float(row[key])
             except (TypeError, ValueError):
-                row[key] = 0.0
+                row.pop(key)   # round-16: garbage is MISSING, not zero
     delta = row.get("invariant_delta")
     tokens = row.get("token_total")
     if delta is not None and tokens not in (None, 0):
@@ -139,7 +142,14 @@ def _row_key(row: dict) -> str | None:
     return f"{identity}|{fingerprint}"
 
 
+_fold_bad = 0   # round-16 (P2): last fold's skipped-sidecar count — `main`
+                 # uses it to exit non-zero when a fold produced ZERO rows
+                 # with every sidecar malformed (previously rc=0 regardless).
+
+
 def fold(dirpath: str, dedup: bool = True) -> int:
+    global _fold_bad
+    _fold_bad = 0
     n = bad = 0
     existing_keys = set()
     if dedup and LEDGER.exists():
@@ -156,7 +166,9 @@ def fold(dirpath: str, dedup: bool = True) -> int:
             key = _row_key(row)
             if key:
                 existing_keys.add(key)
-    for p in sorted(Path(dirpath).glob("*.json")):
+    # Round-16 (P2): rglob — sidecars nested under artifact subdirectories
+    # (run-<id>/<name>.json) were silently ignored by the top-level glob.
+    for p in sorted(Path(dirpath).rglob("*.json")):
         try:
             rows = json.loads(p.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -183,6 +195,7 @@ def fold(dirpath: str, dedup: bool = True) -> int:
             append(row)
             existing_keys.add(key)
             n += 1
+    _fold_bad = bad
     print(f"folded {n} new row(s) from {dirpath} (skipped {bad} bad, deduped prior-cycle rows silently)")
     return n
 
@@ -272,8 +285,12 @@ def report(days: int = 7) -> int:
     # smoke flake streak: consecutive smoke-carrying rows (newest first)
     # with smoke != "pass" — smoke-less rows (orchestrator/non-smoke roles)
     # are SKIPPED so they cannot reset the streak.
+    # Round-16 (P3): (epoch, ledger-position) ordering — a stable reverse
+    # sort kept LEDGER order for EQUAL timestamps, so a same-second 'fail'
+    # appended BEFORE a later 'pass' read as newest-first and miscounted
+    # the streak. Later ledger position breaks the tie (append order).
     streak = 0
-    for r in sorted(rows, key=_row_epoch, reverse=True):
+    for _, r in sorted(enumerate(rows), key=lambda p: (_row_epoch(p[1]), p[0]), reverse=True):
         if r.get("smoke") is None:
             continue
         if r.get("smoke") != "pass":
@@ -353,7 +370,14 @@ def main(argv: list[str]) -> int:
         if len(argv) < 2:
             print("fold: artifact-dir required", file=sys.stderr)
             return 2
-        return 0 if fold(argv[1]) else 0
+        n = fold(argv[1])
+        # Round-16 (P2): a fold that produced ZERO rows while skipping bad
+        # sidecars is a FAILURE (the old `0 if fold(...) else 0` returned 0
+        # unconditionally — the printed bad-count was the only trace).
+        if n == 0 and _fold_bad > 0:
+            print("::warning::fold produced zero rows and every sidecar was malformed", file=sys.stderr)
+            return 1
+        return 0
     if mode == "report":
         days = int(argv[argv.index("--days") + 1]) if "--days" in argv else 7
         return report(days)
@@ -376,10 +400,14 @@ class SelfTest(unittest.TestCase):
         row = enrich({"invariant_delta": 1, "token_total": 0})
         self.assertNotIn("invariant_delta_per_100k_tokens", row)
 
-    def test_enrich_garbage_coerced(self):
+    def test_enrich_garbage_popped_not_zeroed(self):
+        # Round-16 (P3): garbage numeric fields are MISSING measurements, not
+        # real zeros — 'lots' previously entered the rework median as 0.0 and
+        # diluted the alarm the missing-value exclusion protects.
         row = enrich({"rework_cost_min": "lots", "invariant_delta": None})
-        self.assertEqual(row["rework_cost_min"], 0.0)
-        self.assertEqual(row["invariant_delta"], 0.0)
+        self.assertNotIn("rework_cost_min", row)
+        self.assertNotIn("invariant_delta", row)
+        self.assertNotIn("invariant_delta_per_100k_tokens", row)
 
     def test_append_persists_enriched_row(self):
         with tempfile.TemporaryDirectory() as td:
@@ -522,6 +550,67 @@ class SelfTest(unittest.TestCase):
         self.assertEqual(len(v), 1)
         self.assertEqual(v[0]["rework_p50_min"], 0.0)
         self.assertIsNone(v[0]["invariants_per_100k_mean"])
+
+    def test_fold_recurses_into_subdirs(self):
+        # Round-16 (P2): sidecars nested under artifact subdirectories were
+        # silently ignored by the top-level glob.
+        with tempfile.TemporaryDirectory() as td:
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                nested = Path(td) / "run-77"
+                nested.mkdir()
+                (nested / "side.json").write_text(
+                    json.dumps({"run_id": 77, "role": "worker", "model": "m"}))
+                n = fold(td)
+                self.assertEqual(n, 1, "nested sidecar must fold")
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
+
+    def test_fold_all_bad_exits_nonzero_via_main(self):
+        # Round-16 (P2): `fold` returning 0 with every sidecar malformed
+        # used to exit 0 unconditionally — the only trace was a printed count.
+        with tempfile.TemporaryDirectory() as td:
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                (Path(td) / "broken.json").write_text("{oops")
+                rc = main(["fold", td])
+                self.assertEqual(rc, 1, rc)
+                good = Path(td) / "good.json"
+                good.write_text(json.dumps({"run_id": 9, "role": "worker", "model": "m"}))
+                rc = main(["fold", td])
+                self.assertEqual(rc, 0, rc)
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
+
+    def test_streak_tiebreak_by_ledger_position(self):
+        # Round-16 (P3): same-second rows order by LEDGER POSITION (append
+        # order), not the stable-reversed file order — a same-second
+        # 'fail' appended BEFORE a later 'pass' previously read newest-first.
+        rows = [
+            {"ts": "2026-12-21T01:00:00Z", "smoke": "fail"},
+            {"ts": "2026-12-21T01:00:00Z", "smoke": "pass"},
+        ]
+        streak = 0
+        for _, r in sorted(enumerate(rows), key=lambda p: (_row_epoch(p[1]), p[0]), reverse=True):
+            if r.get("smoke") is None:
+                continue
+            if r.get("smoke") != "pass":
+                streak += 1
+            else:
+                break
+        self.assertEqual(streak, 0)   # newest (later ledger position) is the pass
 
 
 def run_selftest() -> int:

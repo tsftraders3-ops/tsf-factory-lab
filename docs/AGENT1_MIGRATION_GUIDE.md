@@ -24,11 +24,29 @@ telemetry gains `rework_cost_min` + `invariant_delta_per_100k_tokens`.
    Actions: read+write on TSF-MUSIC) if not already present. (Gen-2 already
    requires it — verify it exists.)
 2. Create repo variables: `MAX_CHAIN=8` (unchanged), `BUILDER_PAUSED=false`.
-3. Add `workflow_lint.sh` (from `drop-in/.github/scripts/`) and wire it as a
+3. **Round-16 (P1): the scheduled workflows must LIVE ON THE DEFAULT
+   BRANCH.** GitHub fires `schedule:` triggers (and offers
+   `workflow_dispatch` in the UI/API) ONLY from the repository's DEFAULT
+   branch. The factory's workflows are added on `native-kotlin-compose` —
+   if that is NOT the default branch, the nightly factory silently NEVER
+   RUNS (registered-but-dead workflows; the dispatchability heartbeat
+   alone would catch it, but only after a night of silence). Two options,
+   verified with a scheduled test firing within the FIRST day:
+   - (a) make `native-kotlin-compose` the default branch (repo Settings →
+     Branches), or
+   - (b) keep the current default and ALSO land the byte-identical
+     `.github/workflows/*.yml` files on it (a dedicated sync step in the
+     publish job, or a fast-forward mirror) — the heartbeat's expected
+     list then covers both spellings.
+   Either way: after rollout, force-verify one scheduled firing per
+   workflow (a temporary 5-min-cron test trigger) BEFORE trusting the
+   nightly cadence.
+4. Add `workflow_lint.sh` (from `drop-in/.github/scripts/`) and wire it as a
    required step at the TOP of every existing factory workflow run step
    (`bash .github/scripts/workflow_lint.sh`), plus to `android-kotlin.yml` on
    push. Gen-3.5: the linter now checks structure (jobs/runs-on/steps), cron
-   field sanity, duplicate keys, and the REQUIRED-workflow list — set
+   field sanity, duplicate keys, KNOWN trigger keys (a misspelled `schdule:`
+   silently kills ALL triggers), and the REQUIRED-workflow list — set
    `REQUIRED_WORKFLOWS` to the post-migration workflow paths.
    **Revert: delete the step.** This alone kills the silent-trigger
    failure class (live-observed twice in the lab: invalid YAML disables
@@ -41,8 +59,13 @@ telemetry gains `rework_cost_min` + `invariant_delta_per_100k_tokens`.
    release-asset canonicalization (`tsf-music-kotlin-debug.apk` only —
    closes the duplicate-APK hygiene bug).
 2. Add `telemetry_collect.py` + append ledger rows from orchestrator/tester
-   post-steps (orchestrator commit of `telemetry/ledger.jsonl` on
-   `native-kotlin-compose`). No gating yet — pure observability.
+   post-steps. **Round-16 (P2) desync fix:** the ledger does NOT live on
+   `native-kotlin-compose` — the Gen-3.5 workflows persist it to the
+   DEDICATED `telemetry` BRANCH (`refs/heads/telemetry`, append-only JSONL,
+   single-writer = the orchestrator's telemetry job; workers upload JSON
+   sidecar artifacts that the orchestrator folds). Do not commit
+   `telemetry/ledger.jsonl` on the integration branch. No gating yet in R1 —
+   pure observability.
 3. Run one week. Read `telemetry_collect.py report --days 7` output in the
    hygiene logs. **Rollback: delete the two workflows; no data loss possible.**
 
@@ -124,8 +147,11 @@ flake (the #36-class wall-clock flakes cannot occur — no emulator, no KVM).
 
 1. Patch `run_orchestrator.sh` into TWO phases (Gen-3.5 engine contract):
    - `MERGE_PHASE=1`: merge all path-disjoint green lanes, run ONE combined
-     Gradle+invariant gate, and LEAVE the merged tree unpublished (write the
-     merged SHA to GITHUB_ENV for the gate step);
+     Gradle+invariant gate, and LEAVE the merged tree unpublished. **Round-16
+     (P2) desync fix:** the merged SHA crosses to the gate/publish jobs as a
+     JOB OUTPUT (`steps.base.outputs.base_sha` → `needs.merge.outputs...`),
+     NOT via `GITHUB_ENV` — env never crosses job boundaries; the Gen-3.5
+     workflows already do it this way.
    - `PUBLISH_PHASE=1` (`--publish-only`): the push/tag/release/ledger side —
      only invoked by the workflow AFTER the Integration Contract Gate passed
      on the merged tree. Fall back to per-lane gates when the batch gate
@@ -195,6 +221,10 @@ additional lanes as QUEUE depth, not as concurrent session count.
 ## Never do these (hard rules from the policy audit)
 
 - Do not exceed 16 concurrent jobs or dispatch faster than 1/30 s sustained.
+- Do not exceed the model-SESSION concurrency envelope: the Gen-3.5
+  workflows cap concurrent sessions via the shared `opencode-model-session`
+  job-level concurrency group (round-16) — keep additional lanes as QUEUE
+  depth, never as concurrent sessions.
 - Do not create issues/PRs beyond ≤ 30/hour (secondary content-creation limit
   80/min, 500/h — margin required).
 - Do not merge any change that weakens verification (anti-cheat, invariant
@@ -207,13 +237,16 @@ additional lanes as QUEUE depth, not as concurrent session count.
 
 ## Verification checklist (post-migration day 7)
 
-- [ ] `workflow_lint.sh` green on all workflows (structure + REQUIRED list);
-      heartbeat zero misses, zero duplicate P0s.
-- [ ] `verify_wiring.py --selftest` green (21 tests); gate blocking BEFORE
-      publish; `WIRING GATE: PASS` on the next orchestrator publish.
+- [ ] `workflow_lint.sh` green on all workflows (structure + KNOWN trigger
+      keys + REQUIRED list); heartbeat zero misses, zero duplicate P0s; every
+      scheduled workflow VERIFIED to fire from the DEFAULT branch (R0.3).
+- [ ] `verify_wiring.py --selftest` green (48 tests, round-16 state); gate
+      blocking BEFORE publish; `WIRING GATE: PASS` on the next orchestrator
+      publish.
 - [ ] androidTest smoke suite green on API 36 headless emulator in tester run;
       the JVM Compose-Semantics screen-wiring pattern copied per screen with
-      REAL assertions (the shipped template is @Ignore'd by design).
+      REAL assertions (round-13: the shipped-template version was REMOVED
+      from the test tree — each module writes its own real test).
 - [ ] Ledger rows present for ≥ 7 days; regression report clean;
       `rework_cost_min` and `invariant_delta_per_100k_tokens` populated.
 - [ ] One wiring bug (#33/#34/#44/#45 class) closed pre-merge by the gate.

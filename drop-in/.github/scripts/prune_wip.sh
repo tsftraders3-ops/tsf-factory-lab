@@ -17,10 +17,14 @@ PRUNE_TTL_DAYS="${PRUNE_TTL_DAYS:-7}"
 # Round-14 (P3): an unset/zero/negative/non-numeric TTL made every branch
 # "stale" (dangerous with PRUNE_STALE_UNMERGED=1 — open P0s reference wip/*
 # branches as recovery paths) or silently never-stale.
-case "$PRUNE_TTL_DAYS" in ''|*[!0-9]*|0|00|000)
-  echo "usage: PRUNE_TTL_DAYS must be a positive integer (got '$PRUNE_TTL_DAYS')" >&2
-  exit 2 ;;
-esac
+# Round-16 (P2): ALL-ZERO spellings (0000…) are zero too — the old
+# 0|00|000 enumeration let PRUNE_TTL_DAYS=0000 pass as numeric, and every
+# branch then tested age >= 0 (all deletable under PRUNE_STALE_UNMERGED=1).
+# Positive validation (nonzero-leading integer) closes every zero spelling.
+if ! printf '%s' "$PRUNE_TTL_DAYS" | grep -qE '^[1-9][0-9]*$'; then
+  echo "usage: PRUNE_TTL_DAYS must be a positive integer without leading zeros (got '$PRUNE_TTL_DAYS')" >&2
+  exit 2
+fi
 
 rc=0
 WIP_LIST="$(git ls-remote origin 'refs/heads/wip/*')" || { echo "::error::ls-remote failed — aborting prune (fail-closed)" >&2; exit 2; }

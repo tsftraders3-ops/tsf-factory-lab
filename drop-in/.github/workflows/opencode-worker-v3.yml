@@ -71,6 +71,19 @@ concurrency:
 
 jobs:
   session:
+    # Round-16 (P1-5): a repository-wide MODEL-SESSION concurrency group —
+    # per-lane groups serialize only same-lane runs and the orchestrator has
+    # its own, so the 01:13 audio + 01:23 orchestrator + 02:37 ui-core crons
+    # could stack THREE concurrent real sessions, violating the guide's
+    # ≤2-concurrent-sessions envelope (E4c evidence) while factory_common
+    # defaults to 16. One shared group across BOTH session jobs (worker
+    # `session` + orchestrator `merge`) caps concurrent model sessions at 1
+    # — the evidenced-safe floor; overlapping crons queue and run in order
+    # (a queued session starts after the running one's ≤165-min window; a
+    # queue-overflow cancellation defers honestly to the next cron).
+    concurrency:
+      group: opencode-model-session
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 165
     outputs:
@@ -323,11 +336,23 @@ jobs:
         # code executes HERE — on this job's disposable runner with ZERO
         # tokens (no secrets exist in this job's env at all). Whatever it
         # tampers with dies with this runner.
+        # Round-16 (P1-4): `env -u GH_TOKEN ...` was NOT a zero-token env —
+        # GitHub-hosted runners inject ACTIONS_RUNTIME_TOKEN (the Actions
+        # cache/artifact credential) into EVERY step, readable from patched
+        # code via System.getenv. The gate now runs under a WHITELIST
+        # environment (env -i + the build's known needs), so the only env
+        # the patched tree can read is PATH/HOME/JDK/Android/Gradle/RUNNER.
         run: |
           set -euo pipefail
           CMD="$(python3 -I -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
-          echo "tokenless gate: ${CMD}"
-          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
+          echo "tokenless gate (whitelist env): ${CMD}"
+          env -i \
+            PATH="$PATH" HOME="$HOME" \
+            JAVA_HOME="${JAVA_HOME:-}" ANDROID_HOME="${ANDROID_HOME:-}" \
+            ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-}" \
+            GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-/tmp}" LANG="${LANG:-C.UTF-8}" \
+            bash -c "${CMD}"
 
       - name: Release the lease if the gate failed (idempotent hygiene)
         # Round-12 (P2): a gate failure orphaned the stable lane-<role>
@@ -448,8 +473,16 @@ jobs:
     # any of them failed — the old session-job release step executed a
     # session-writable claim_task.sh WITH a token (P0); the publish-side
     # release duplicated it on a possibly-rider-rejected worktree.
+    # Round-16 (P1-3): the `session_started == '1'` condition EXCLUDED
+    # pre-session failures (SDK download, model assert, lint) — exactly the
+    # runs that DID claim the lease (the claim precedes them all), orphaning
+    # it for the whole TTL. The condition is GONE: cleanup runs on ANY
+    # failure after the resolve step. Safety: the release is OWNERSHIP-
+    # CHECKED (claim_task.sh refuses a lease owned by another run), so a
+    # run that never claimed (checkout/resolve failures) merely gets a
+    # REFUSED (masked, `|| true`) release of someone else's live lease.
     needs: [session, gate, publish]
-    if: ${{ always() && !cancelled() && (needs.session.result == 'failure' || needs.gate.result == 'failure' || needs.publish.result == 'failure') && needs.session.outputs.session_started == '1' }}
+    if: ${{ always() && !cancelled() && (needs.session.result == 'failure' || needs.gate.result == 'failure' || needs.publish.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
