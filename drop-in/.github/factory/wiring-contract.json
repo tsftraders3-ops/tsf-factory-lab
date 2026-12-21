@@ -1,0 +1,23 @@
+{
+  "comment": "Forbidden-symbol contract for the shipped :app assembly. Any hit in native/app/src/main (excluding the allow list) fails the integration gate. Grows when QA files a wiring bug: each new bug class adds its symbol here in the same fix.",
+  "forbidden_symbols": [
+    "DemoCatalog",
+    "FeatureCoreScaffold",
+    "FeatureAiScaffold",
+    "TODO(\"wire",
+    "NotImplementedError"
+  ],
+  "forbidden_patterns": [
+    "journeyHost\\s*=\\s*null",
+    "playbackHost\\s*=\\s*null",
+    "overlayStorage\\s*=\\s*null",
+    "syncedLyricsByTrack\\s*=\\s*null",
+    "remember\\s*\\{\\s*mutableStateOf\\(emptyList<Track>\\(\\)\\)\\s*\\}"
+  ],
+  "required_manifest_services": [
+    "PlaybackService",
+    "MediaSessionService"
+  ],
+  "scan_roots": ["native/app/src/main"],
+  "allow_paths": []
+}

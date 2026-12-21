@@ -1,0 +1,74 @@
+{
+  "integration_branch": "native-kotlin-compose",
+  "model_ring": [
+    "opencode/deepseek-v4.1-flash-free#max",
+    "opencode/hy4-flash-free",
+    "opencode/iceman-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/flint-v1.1-free"
+  ],
+  "t1_models": ["opencode/deepseek-v4.1-flash-free#max"],
+  "build_command": "cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace",
+  "smoke_task": "connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.package=com.tsf.music.smoke",
+  "worker_count": 4,
+  "roles": [
+    {
+      "id": "integration",
+      "kind": "integration-lane",
+      "branch": "lane/integration",
+      "tier": "T1",
+      "handoff": "HANDOFF_LANE_INTEGRATION.md",
+      "artifact_prefix": "opencode-lane-integration-",
+      "issue_label": "lane:integration",
+      "allowed_paths": [
+        "native/app/",
+        "HANDOFF_LANE_INTEGRATION.md"
+      ],
+      "scope": "Wave-7 wiring: assemble the shipped :app. Swap every placeholder provider (DemoCatalog, FeatureCoreScaffold, FeatureAiScaffold, journeyHost/playbackHost/overlayStorage/syncedLyricsByTrack nulls) for the real :core:* graphs; bind PlaybackService/MediaSessionService; keep TsfAppIntegrationTest + androidTest smoke green. Every change must cite the wiring-contract rule it closes."
+    },
+    {
+      "id": "audio",
+      "kind": "worker",
+      "branch": "lane/audio",
+      "tier": "T2",
+      "handoff": "HANDOFF_LANE_AUDIO.md",
+      "artifact_prefix": "opencode-lane-audio-",
+      "issue_label": "lane:audio",
+      "allowed_paths": ["native/core/audio/", "HANDOFF_LANE_AUDIO.md"],
+      "scope": "Media3 audio engine + D1-D44 lock tests (unchanged from Gen-2 lane scope)."
+    },
+    {
+      "id": "ui-core",
+      "kind": "worker",
+      "branch": "lane/ui-core",
+      "tier": "T2",
+      "handoff": "HANDOFF_LANE_UI_CORE.md",
+      "artifact_prefix": "opencode-lane-ui-core-",
+      "issue_label": "lane:ui-core",
+      "allowed_paths": ["native/feature/core/", "HANDOFF_LANE_UI_CORE.md"],
+      "scope": "PULSE core screens (unchanged from Gen-2 lane scope)."
+    },
+    {
+      "id": "ui-ai",
+      "kind": "worker",
+      "branch": "lane/ui-ai",
+      "tier": "T2",
+      "handoff": "HANDOFF_LANE_UI_AI.md",
+      "artifact_prefix": "opencode-lane-ui-ai-",
+      "issue_label": "lane:ai",
+      "allowed_paths": ["native/feature/ai/", "HANDOFF_LANE_UI_AI.md"],
+      "scope": "PULSE AI screens (unchanged from Gen-2 lane scope)."
+    },
+    {
+      "id": "db-search",
+      "kind": "worker",
+      "branch": "lane/db-search",
+      "tier": "T2",
+      "handoff": "HANDOFF_LANE_DB_SEARCH.md",
+      "artifact_prefix": "opencode-lane-db-search-",
+      "issue_label": "lane:db-search",
+      "allowed_paths": ["native/core/database/", "native/core/search/", "HANDOFF_LANE_DB_SEARCH.md"],
+      "scope": "New 4th worker lane (Gen-3): database + search engine polish, F/B invariants, androidTest data-layer smoke."
+    }
+  ]
+}

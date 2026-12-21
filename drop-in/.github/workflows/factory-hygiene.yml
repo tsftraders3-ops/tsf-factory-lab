@@ -1,0 +1,82 @@
+name: Factory Hygiene (Gen3)
+# Nightly self-healing sweeper: prunes merged/stale wip branches, sweeps expired
+# claim leases, asserts every factory workflow is still dispatchable (the
+# silent-trigger post-mortem), and runs the telemetry regression report.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 3 * * *"   # 03:43 UTC — off high-load minutes
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+
+concurrency:
+  group: factory-hygiene
+  cancel-in-progress: false
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "tsf-opencode-bot"
+          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+
+      - name: Workflow lint (silent-trigger killer)
+        run: bash .github/scripts/workflow_lint.sh
+
+      - name: Dispatchability heartbeat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected="opencode-worker.yml opencode-orchestrator.yml opencode-tester.yml"
+          missing=0
+          for wf in $expected; do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq ".workflows[].path" | grep -q "$wf"; then
+              echo "HEARTBEAT-OK ${wf}"
+            else
+              echo "HEARTBEAT-MISSING ${wf}"
+              gh issue create --title "P0: factory workflow ${wf} lost registration" \
+                --body "Nightly heartbeat found ${wf} not registered. Check YAML validity on the default branch (see FORENSIC_AUDIT_PHASE1 / workflow_lint.sh)." \
+                --label "P0-blocker" --label "factory:hygiene" || true
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Prune wip branches + sweep claim leases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/prune_wip.sh native-kotlin-compose
+
+      - name: Telemetry regression report (7-day)
+        run: |
+          python3 .github/scripts/telemetry_collect.py report --days 7 || {
+            echo "::warning::telemetry regression alarms fired — see report above; a factory:regression issue is warranted."
+            exit 0
+          }
+
+      - name: Canonicalize nightly release assets (single APK name)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Keep only tsf-music-kotlin-debug.apk on the rolling release; the
+          # #36-adjacent duplicate-asset drift fix.
+          if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
+            for asset in $(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name'); do
+              if [ "$asset" != "tsf-music-kotlin-debug.apk" ]; then
+                echo "deleting stray release asset: $asset"
+                gh release delete-asset nightly-kotlin-debug "$asset" || true
+              fi
+            done
+          fi

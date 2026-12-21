@@ -1,0 +1,117 @@
+name: OpenCode Orchestrator (Gen3)
+# Gen-3 orchestrator: merge-train batching (one gate per path-disjoint batch,
+# per-lane fallback), Integration Contract Gate (verify_wiring.py), invariant
+# crediting split (module_verified / app_verified), canonical APK naming,
+# telemetry ledger append, tester chain. Wraps the Gen-2 engine patterns.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: OpenCode model override
+        required: false
+        default: opencode/deepseek-v4.1-flash-free#max
+        type: string
+      budget_minutes:
+        required: false
+        default: 110
+        type: number
+      force_run:
+        required: false
+        default: false
+        type: boolean
+      chain_depth:
+        required: false
+        default: 0
+        type: number
+      zero_streak:
+        required: false
+        default: 0
+        type: number
+  schedule:
+    - cron: "23 */2 * * *"   # off :00 and off worker minutes
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: opencode-orchestrator
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    steps:
+      - name: Checkout native integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "tsf-opencode-bot"
+          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Merge train + wiring gate + publish + ledger (quota-aware)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
+          OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
+          CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
+          ZERO_STREAK_INPUT: ${{ github.event.inputs.zero_streak || '0' }}
+          FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
+          BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
+          MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
+          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+        run: |
+          bash .github/scripts/workflow_lint.sh
+          bash .github/scripts/run_orchestrator.sh
+
+      - name: Integration Contract Gate (blocking publish contract)
+        run: |
+          python3 .github/scripts/verify_wiring.py --selftest
+          python3 .github/scripts/verify_wiring.py
+
+      - name: Fold worker telemetry + append orchestrator row
+        if: always()
+        run: |
+          mkdir -p /tmp/telemetry-in
+          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in || true
+
+      - name: Upload orchestrator telemetry + logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orchestrator-telemetry-${{ github.run_id }}
+          retention-days: 14
+          path: |
+            /tmp/telemetry-*.json
+            /tmp/artifact-bundle/*
+          if-no-files-found: ignore
