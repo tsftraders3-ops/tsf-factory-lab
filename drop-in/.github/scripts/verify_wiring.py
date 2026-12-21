@@ -62,6 +62,16 @@ FRAGMENTS = ("Demo", "Stub", "Fake", "Scaffold", "Mock", "Dummy",
 IDENTIFIER_EXEMPT = {"Scaffold", "scaffold"}
 
 
+def strip_for_bindings(text: str) -> str:
+    """Blind-Critic round-6: the BINDING check must not be satisfied by code
+    that only exists inside a string template ("${TsfStore(kv)}") — template
+    interpolation is DISPLAY text construction, not container wiring. This
+    variant drops template content entirely (identifiers are still scanned
+    by the main stripper, which retains them)."""
+    return strip_comments_and_strings(
+        re.sub(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*", " ", text))
+
+
 def strip_comments_and_strings(text: str) -> str:
     """Kotlin-aware lexical stripper (Blind-Critic round-4 fix): removes
     line comments, NESTED block comments (Kotlin nests them), string
@@ -319,27 +329,28 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
         if not path.exists():
             problems.append(f"MISSING_BINDING_FILE:{file} (required symbol {symbol})")
             continue
-        code = strip_comments_and_strings(
-            path.read_text(encoding="utf-8", errors="ignore"))
-        # Blind-Critic round-3 fix: a binding needs a USAGE SHAPE, not a mere
-        # token mention (type-only decls, shadow vars, and dead branches
-        # satisfied the mention check). Per-binding contract:
-        #   construction → Symbol( ... ) built;
+        code = strip_for_bindings(path.read_text(encoding="utf-8", errors="ignore"))
+        # Blind-Critic round-3/6 fix: a binding needs a USAGE SHAPE, not a
+        # mere token mention. Per-binding contract:
+        #   construction → Symbol( ... ) built in a VALUE context;
         #   call         → Symbol.init(...)/Symbol.factory(...) invoked;
         #   mention      → any non-import reference (fallback for pure types).
         code_no_imports = re.sub(r"^[ \t]*import\s+.*$", "", code, flags=re.M)
         mode = binding.get("usage", "mention")
         sym = re.escape(symbol)
         if mode == "construction":
-            # Blind-Critic round-4: the construction must be in VALUE CONTEXT —
-            # the previous non-space character before the symbol must be an
-            # assignment, a return, or an argument/paren position, so a dead
-            # `if (false) { TsfStore(kv) }` statement (constructor as a bare
-            # expression statement) no longer satisfies the gate.
+            # Blind-Critic round-6: VALUE CONTEXT accepts the full set of
+            # Kotlin expression positions: assignment (=), argument/paren,
+            # named-arg (,), type position (:), lambda-start ({, from lazy {}),
+            # branch arm (>, from ->), and return incl. return@label — while
+            # statement boundaries (; } and file start) do NOT qualify. (A
+            # dead stored construction remains a documented textual floor —
+            # see the module docstring — policed by the runtime smoke.)
             used = False
             for m2 in re.finditer(rf"\b{sym}\s*\(", code_no_imports):
-                prev = code_no_imports[: m2.start()].rstrip()[-1:] if m2.start() else ""
-                if prev in ("=", "(", ",", ":", "") or code_no_imports[: m2.start()].rstrip().endswith("return"):
+                prev = code_no_imports[: m2.start()].rstrip()
+                if (prev[-1:] in ("=", "(", ",", ":", "{", ">") or not prev
+                        or prev.endswith("return") or re.search(r"return@\w+\s*$", prev)):
                     used = True
                     break
         elif mode == "call":
@@ -657,6 +668,32 @@ class SelfTest(unittest.TestCase):
             target.write_text("object A { val t: AndroidSqliteDriver? = null }\n", encoding="utf-8")
             problems = check_required_bindings(contract, repo_root=str(Path(td)))
             self.assertEqual(len(problems), 1, problems)
+
+    def test_binding_value_contexts_and_template_exclusion(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "C.kt"
+            # healthy Kotlin value contexts all qualify:
+            target.write_text(
+                "object C {\n"
+                "  val a by lazy { TsfStore(kv) }\n"
+                "  val b = when (x) { 1 -> TsfStore(kv) else -> other }\n"
+                "  val c = if (x) TsfStore(kv) else other\n"
+                "  fun d() = run { return@run TsfStore(kv) }\n"
+                "  val s = \"display ${TsfStore(kv)}\"\n"   # template = display, NOT a binding
+                "}", encoding="utf-8")
+            contract = {"required_bindings": [
+                {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+            # the template-only construction must NOT satisfy; but the four
+            # healthy value contexts DO — so the binding passes overall.
+            self.assertEqual(check_required_bindings(contract, repo_root=str(Path(td))), [],
+                             "lazy/when/if/return-label constructions must satisfy")
+            # template-ONLY construction fails:
+            target.write_text('object C { val s = "display ${OnlyTsf(kv)}" }\n', encoding="utf-8")
+            contract2 = {"required_bindings": [
+                {"file": str(target), "symbol": "OnlyTsf", "usage": "construction"}]}
+            self.assertEqual(len(check_required_bindings(contract2, repo_root=str(Path(td)))), 1,
+                             "template-only construction must not satisfy a binding")
 
     def test_design_choice_demo_compound_is_flagged(self):
         # DESIGN (documented, not accidental): a compound identifier with a

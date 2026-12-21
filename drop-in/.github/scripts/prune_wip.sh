@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# prune_wip.sh — hygiene sweeper (Gen-3.5): delete merged/stale wip/* branches,
-# close their P0 issues, and sweep stale NON-BRANCH claim leases
+# prune_wip.sh — hygiene sweeper (Gen-3.5): delete merged/stale wip/* branches
+# and sweep stale NON-BRANCH claim leases
 # (refs/factory/leases/* — invisible to git branch -r, never fires on: push).
 #
 # Gen-3.5 hardening (Blind-Critic round 1): fail-closed semantics —
@@ -38,7 +38,7 @@ for ref in "${WIPS[@]}"; do
     why="merged"; [ "$stale" -eq 1 ] && [ "$merged" -ne 1 ] && why="stale(${age_days}d)"
     # expected-value delete: only if the remote tip is still the SHA we judged.
     if git push origin --force-with-lease="refs/heads/${ref#refs/heads/}:$sha" --delete "$ref" >/dev/null 2>&1; then
-      echo "PRUNED ${ref} (${why})"
+      echo "PRUNED ${ref} (${why}, tip $sha)"
     else
       echo "::warning::could not prune ${ref} (tip moved or delete rejected — safe: nothing destroyed)"
       rc=1

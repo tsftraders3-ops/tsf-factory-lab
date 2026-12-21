@@ -1,21 +1,22 @@
 name: OpenCode Orchestrator (Gen3.5)
-# Gen-3.5 orchestrator: merge-train batching (one gate per path-disjoint
-# batch, per-lane fallback), Integration Contract Gate (verify_wiring.py) run
-# BEFORE publication, invariant crediting split (module_verified /
-# app_verified), canonical APK naming, telemetry ledger append, tester chain.
+# Gen-3.5 orchestrator — TWO-JOB trust boundary (Blind-Critic round-6 P0 fix):
 #
-# Blind-Critic round-1 hardening (2026-12-21):
-#   * ORDER: merge -> wiring gate -> publish. The gate step runs BEFORE the
-#     publish step and gates the MERGED tree (run_orchestrator.sh is invoked
-#     in two phases: MERGE_PHASE merges the train and leaves the merged tree
-#     in the worktree with the merge SHA in GITHUB_ENV; PUBLISH_PHASE runs only
-#     if the gate passed — the migration guide documents this engine patch).
-#     A gate that runs after publish is decoration, not a gate.
-#   * worker telemetry sidecars are DOWNLOADED before the fold step (the fold
-#     previously folded an empty directory and `|| true` hid it).
-#   * T1/T2 model assert (same as the worker) — the orchestrator is a
-#     T1 session too.
-
+#   JOB 1 (merge, UNTRUSTED): the OpenCode session lives here — with NO
+#   tokens, NO persisted credentials, and a runner that is disposable. Its
+#   only output is DATA: a git patch (the merge-train diff) + the merge-base
+#   SHA, uploaded as an artifact. The session has bash access — it could
+#   tamper with this runner — but nothing it can touch executes later.
+#
+#   JOB 2 (gate-and-publish, TRUSTED): fresh checkout of the integration
+#   branch from ORIGIN (scripts/contract/workflows come from origin — not
+#   from anything job 1 could write), downloads the patch artifact, applies
+#   it, runs the trusted wiring gate + workflow lint on the patched tree,
+#   and ONLY THEN publishes, with the tokens that job 1 never saw. Any
+#   .github/ change inside the patch is rejected outright (contract riders).
+#
+# Blind-Critic round-1..5 hardening retained: gate-before-publish; ledger
+# seeded from origin/telemetry, deduped, persisted with push failures VISIBLE;
+# T1/T2 model assert; scout harness; worker sidecars folded cross-run.
 on:
   workflow_dispatch:
     inputs:
@@ -54,21 +55,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  orchestrate:
+  merge:
     runs-on: ubuntu-latest
     timeout-minutes: 165
+    outputs:
+      merge_base_sha: ${{ steps.export.outputs.base_sha }}
     steps:
-      - name: Checkout native integration branch
+      - name: Checkout native integration branch (disposable, no persisted creds)
         uses: actions/checkout@v4
         with:
           ref: native-kotlin-compose
           fetch-depth: 0
-          persist-credentials: false   # Blind-Critic round-4: the OpenCode session must never read the checkout token
-
-      - name: Configure git identity
-        run: |
-          git config user.name "tsf-opencode-bot"
-          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -103,21 +101,12 @@ jobs:
         env:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
-      - name: Snapshot trusted gate/lint scripts (pre-merge copies)
-        run: |
-          # Blind-Critic round-4 fix: a merged change to .github (the gate
-          # itself, the linter, the workflows) could otherwise self-certify.
-          # The merge-phase gate and lint run from THESE pre-merge copies.
-          rm -rf /tmp/trusted-github
-          cp -r .github /tmp/trusted-github
-          find /tmp/trusted-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
-
-      - name: Merge train (NO publish — the gate gates the merge before anything ships)
-        # Blind-Critic round-5 (P1): this step launches the OpenCode session;
-        # NO tokens ride its environment. The git fetches the merge needs are
-        # authenticated by the runner's transient auth via env -u wrapping of
-        # the session spawn (engine contract in the migration guide: the
-        # engine scrubs *_TOKEN/GH_* before spawning opencode).
+      - name: Merge train + OpenCode session (UNTRUSTED — no tokens in env)
+        # Engine contract: run_orchestrator.sh in MERGE_PHASE merges the train,
+        # runs the OpenCode session, and leaves the MERGED tree + merge-base
+        # SHA in the worktree; it does NOT publish (PUBLISH_PHASE never runs
+        # on this runner). The engine must scrub any inherited *_TOKEN/GH_*
+        # env before spawning opencode.
         env:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
@@ -129,59 +118,99 @@ jobs:
           MERGE_PHASE: '1'
         run: |
           bash .github/scripts/workflow_lint.sh
-          GH_TOKEN="${{ github.token }}" bash .github/scripts/run_orchestrator.sh --merge-fetch-auth-only
-          # (engine contract: the token is used ONLY for lane-branch fetches
-          # and is scrubbed before the OpenCode session spawns)
+          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_orchestrator.sh
 
-      - name: Integration Contract Gate (BLOCKS the publish — TRUSTED scripts, merged tree)
+      - name: Export merge-train patch + base (DATA only)
+        id: export
         run: |
-          # Blind-Critic round-4: the gate scripts come from the pre-merge
-          # snapshot (/tmp/trusted-github) — merged changes cannot
-          # self-certify; the CONTRACT + TREE are the merged state.
-          # Blind-Critic round-5 (P0): the ENTIRE .github tree is trusted —
-          # not just the contract files. A merged change to any script
-          # (run_orchestrator.sh, telemetry_collect.py, ...) could push an
-          # ungated tree or exfiltrate tokens from the publish step. Policy:
-          # the merge train may not carry ANY .github change; those go
-          # through their own review path.
-          CHANGED="$(git diff --name-only origin/native-kotlin-compose...HEAD -- .github 2>/dev/null; git status --porcelain -- .github 2>/dev/null)"
-          if [ -n "$CHANGED" ]; then
-            echo "::error::merge train carries .github changes (trusted surface):"
-            echo "$CHANGED"
+          # The merge job's ONLY lasting output: a patch artifact + the base
+          # SHA. Base = the integration ref as it was at checkout (immutable
+          # SHA recorded here; the gate job re-verifies against it).
+          BASE_SHA="$(git rev-parse HEAD)"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          git diff "$BASE_SHA" > /tmp/merge-train.patch
+          echo "merge-train patch: $(wc -l < /tmp/merge-train.patch) lines vs $BASE_SHA"
+
+      - name: Upload merge-train patch (the only artifact from the untrusted runner)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          retention-days: 3
+          path: /tmp/merge-train.patch
+          if-no-files-found: error
+
+  gate-and-publish:
+    needs: merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MERGE_BASE_SHA: ${{ needs.merge.outputs.MERGE_BASE_SHA }}
+    steps:
+      - name: Download the merge-train patch (DATA)
+        uses: actions/download-artifact@v4
+        with:
+          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: /tmp/train-in
+
+      - name: Fresh checkout of the integration branch (TRUSTED scripts/contract)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Apply the merge-train patch (with base verification)
+        run: |
+          set -euo pipefail
+          CURRENT="$(git rev-parse HEAD)"
+          if [ "$CURRENT" != "${MERGE_BASE_SHA:-$CURRENT}" ]; then
+            echo "::error::integration ref moved during the merge job ($MERGE_BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
             exit 1
           fi
-          python3 /tmp/trusted-github/scripts/verify_wiring.py --selftest
-          python3 /tmp/trusted-github/scripts/verify_wiring.py
-          bash /tmp/trusted-github/scripts/workflow_lint.sh || {
-            echo '::error::merged tree fails the trusted workflow lint — merge train rejected before publish'
-            exit 1
-          }
+          git apply --check /tmp/train-in/merge-train.patch
+          git apply /tmp/train-in/merge-train.patch
+          echo "patched tree ready for the trusted gate"
 
-      - name: Publish + ledger append (only runs when the gate passed)
-        if: success()
+      - name: Reject .github riders (contract/scripts/workflows are trusted surface)
+        run: |
+          set -euo pipefail
+          # Any .github/ change inside the train patch is rejected outright:
+          # the trusted scripts, contract, and workflows may only change
+          # through their own review path, never riding a merge train.
+          if grep -qE '^diff --git a/\.github/' /tmp/train-in/merge-train.patch; then
+            echo "::error::merge train carries .github changes (trusted surface) — rejected before publish"
+            grep -E '^diff --git a/\.github/' /tmp/train-in/merge-train.patch
+            exit 1
+          fi
+
+      - name: Integration Contract Gate (trusted scripts, patched tree)
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify_wiring.py --selftest
+          python3 .github/scripts/verify_wiring.py
+          bash .github/scripts/workflow_lint.sh
+
+      - name: Publish + ledger (TRUSTED job holds the tokens)
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
           PUBLISH_PHASE: '1'
         run: |
+          # Engine contract: run_orchestrator.sh --publish-only pushes the
+          # already-gated tree (this checkout), tags, releases, appends the
+          # orchestrator ledger row, and dispatches the tester chain. It runs
+          # AFTER the gate in the SAME trusted job — a green gate is a
+          # precondition, not a decoration.
           bash .github/scripts/run_orchestrator.sh --publish-only
 
-      - name: Seed ledger from the telemetry branch + fold worker sidecars (deduped)
+      - name: Seed ledger from origin/telemetry + fold worker sidecars (deduped)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Blind-Critic round-3 fixes, both directions:
-          #  (a) worker sidecars live in SEPARATE worker workflow runs —
-          #      actions/download-artifact@v4 without run-id only sees THIS
-          #      run's artifacts, so it always folded an empty dir. We now
-          #      download explicitly from the most recent worker runs via gh.
-          #  (b) the local ledger is now SEEDED from origin/telemetry BEFORE
-          #      folding — so dedup sees prior-cycle rows, and persistence
-          #      commits a true delta instead of re-appending history.
           set -uo pipefail
           mkdir -p /tmp/telemetry-in telemetry
-          # (b) seed
           git fetch -q origin telemetry 2>/dev/null || true
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
             git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
@@ -190,38 +219,35 @@ jobs:
             : > telemetry/ledger.jsonl
             echo "no telemetry branch yet — starting a fresh ledger"
           fi
-          # (a) cross-run sidecar download. Blind-Critic round-4: gh's --name
-          # is EXACT matching; --pattern is the glob. Window widened to the
-          # last 10 completed worker runs — fold-side dedup makes re-folds
-          # idempotent, so a wider window costs nothing and loses nothing.
+          # cross-run sidecar download (gh --pattern is the glob flag)
           for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
-            gh run download "$run" --pattern "worker-telemetry-*" --dir /tmp/telemetry-in 2>/dev/null || true
+            gh run download "$run" --pattern "worker-telemetry-*" --dir "/tmp/telemetry-in/run-$run" 2>/dev/null || true
           done
-          # artifacts land in per-artifact subdirectories — flatten for fold
-          find /tmp/telemetry-in -mindepth 2 -name "*.json" -exec mv {} /tmp/telemetry-in/ \; 2>/dev/null || true
-          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 3 worker runs (fold will be empty)'
+          find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
+          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 10 worker runs'
           python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 
       - name: Persist ledger delta to the telemetry branch
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # The ledger (seeded + folded this cycle) persists as an
-          # append-only commit on the telemetry branch. Because the fold was
-          # seeded from the branch and dedups by row key, this is a TRUE
-          # delta — no history duplication.
+          set -uo pipefail
           if [ ! -s telemetry/ledger.jsonl ]; then
             echo "ledger empty this cycle — nothing to persist"
             exit 0
           fi
-          cp telemetry/ledger.jsonl /tmp/folded-ledger.jsonl   # save BEFORE checkout
+          cp telemetry/ledger.jsonl /tmp/folded-ledger.jsonl
+          git config -f /tmp/creds.helper "" 2>/dev/null || true
+          git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || true
           git config user.name "tsf-opencode-bot" || true
           git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
-          git fetch -q origin telemetry 2>/dev/null || true
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
             git checkout -q -B telemetry-persist origin/telemetry
           else
             git checkout -q -B telemetry-persist
           fi
+          rm -f telemetry/ledger.jsonl
           mkdir -p telemetry
           cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl
           git add telemetry/ledger.jsonl
@@ -230,11 +256,11 @@ jobs:
             exit 0
           fi
           git commit -q -m "telemetry: fold cycle ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT:-0} ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
-          if git push origin HEAD:refs/heads/telemetry 2>/dev/null; then
+          if git -c "http.extraheader=Authorization: token ${GH_TOKEN}" push origin HEAD:refs/heads/telemetry 2>/dev/null; then
             echo "ledger persisted to refs/heads/telemetry ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
           else
-            echo '::warning::telemetry push lost the race — rows remain in the run artifact (re-fold next cycle is deduped)'
-            exit 0
+            echo '::warning::telemetry push failed — rows remain in the run artifact; NEXT cycle re-folds (deduped) and retries'
+            exit 1
           fi
 
       - name: Upload orchestrator telemetry + logs (run-attempt-suffixed)

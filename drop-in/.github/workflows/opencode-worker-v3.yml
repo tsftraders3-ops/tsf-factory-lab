@@ -12,7 +12,7 @@ on:
         description: Lane/queue role to work
         required: true
         type: choice
-        options: [audio, ui-core, ui-ai, db-search]
+        options: [audio, ui-core, ui-ai, db-search, integration]
       model:
         description: 'OpenCode model (STRICT allowlist: deepseek-v4.1-flash-free#max | muse-ember-1.1-free only)'
         required: false
@@ -39,10 +39,11 @@ on:
         default: false
         type: boolean
   schedule:
-    - cron: "13 1/6 * * *"   # 4 workers, ~6h heartbeat, off :00, interleaved
+    - cron: "13 1/6 * * *"   # 4 workers + integration lane, off :00, interleaved
     - cron: "37 2/6 * * *"
     - cron: "53 4/6 * * *"
     - cron: "19 5/6 * * *"
+    - cron: "7 3/6 * * *"    # integration lane (T1) — dispatchable via schedule AND manual role choice
 
 permissions:
   actions: write
@@ -55,7 +56,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 165
     concurrency:
-      group: opencode-worker-${{ github.event.inputs.role || github.event.schedule }}
+      # Blind-Critic round-6: manual dispatches and scheduled runs must share
+      # the SAME per-lane token, or they collide across trigger types. The
+      # schedule→lane mapping here mirrors the resolve step exactly.
+      group: opencode-worker-${{ github.event.inputs.role || (github.event.schedule == '13 1/6 * * *' && 'audio') || (github.event.schedule == '37 2/6 * * *' && 'ui-core') || (github.event.schedule == '53 4/6 * * *' && 'ui-ai') || (github.event.schedule == '19 5/6 * * *' && 'db-search') || (github.event.schedule == '7 3/6 * * *' && 'integration') || 'audio' }}
       cancel-in-progress: false
     steps:
       - name: Checkout native integration branch
@@ -102,6 +106,7 @@ jobs:
               "37 2/6 * * *") ROLE="ui-core";;
               "53 4/6 * * *") ROLE="ui-ai";;
               "19 5/6 * * *") ROLE="db-search";;
+              "7 3/6 * * *") ROLE="integration";;
               "") ROLE="audio";;
               *)
                 # Blind-Critic round-3: an unmapped schedule previously fell
@@ -148,19 +153,20 @@ jobs:
           SOE_MAX_INFLIGHT: '16'
         run: |
           bash .github/scripts/workflow_lint.sh
-          env -u GH_TOKEN -u CHAIN_DISPATCH_TOKEN -u GITHUB_TOKEN bash .github/scripts/run_worker.sh
+          env -u GH_TOKEN -u CHAIN_DISPATCH_TOKEN -u GITHUB_TOKEN bash .github/scripts/run_worker.sh --session-only
 
-      - name: Post-session privileged engine step (publish/dispatch/telemetry)
-        # Blind-Critic round-4: GH_TOKEN enters the environment ONLY in this
-        # step — the engine's publication/issue/telemetry calls run here,
-        # after the OpenCode session has exited. Engine contract: run_worker.sh
-        # splits session phase (no tokens) from publish phase (this step).
+      - name: Post-session privileged publish phase (tokens live HERE only)
+        # Blind-Critic round-6 (P1): the echo-only placeholder was a hollow
+        # step. Engine contract (migration guide patch order): run_worker.sh
+        # splits SESSION phase (--session-only, tokenless env) from PUBLISH
+        # phase (--publish-only) — publication, issue/telemetry API calls,
+        # and chain dispatch run HERE, after the model session has exited.
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
         run: |
-          echo "privileged engine phase placeholder contract: run_worker.sh --publish-only (see migration guide engine patch order)"
+          bash .github/scripts/run_worker.sh --publish-only
 
       - name: Upload worker telemetry sidecar + lane logs
         if: always()
