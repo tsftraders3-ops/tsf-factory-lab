@@ -293,6 +293,10 @@ ORDINARY_PREFIX_WORDS = {
     "mockery", "mockernut", "mockingbird",
     "scaffolding", "scaffold", "scaffolded",
     "dummying", "fakement",
+    # Round-18 (P3): real-tree-plausible ordinary English carrying a
+    # fragment interior/edge — flagged by the round-17 interior rule and
+    # the round-11 prefix/suffix rules despite the docstring's claim.
+    "demographic", "demographics", "demographer", "stubbornly",
 }
 ORDINARY_STEMS = {w for word in ORDINARY_PREFIX_WORDS for w in _stems(word)}
 
@@ -589,11 +593,17 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
 # puts the lambda itself in a value position. `:` is NOT blanket-accepted
 # (round-10 P2: supertype `class C : Base()` over-accepts) — type positions
 # are covered by call/mention usage modes instead.
+# Round-18 (P2): "&&", "||", "?:", "(", "[" are NO LONGER blanket value
+# contexts — a discarded statement `fun f() { flag && X() }`, `x ?: X()`
+# or `(X())` previously satisfied a binding. Binary-operator operands
+# resolve through the chain HEAD (see _block_value_context); a "(" prev is
+# an ARGUMENT position when preceded by a call identifier, else the grouping
+# paren's own context decides.
 _VALUE_CONTEXT_PREV = {
     "=", "+=", "-=", "*=", "/=", "%=",
-    "return", "else", "->", ",", "(", "[",
+    "return", "else", "->", ",",
     "by", "in", "is", "as", "to", "until", "downTo", "step",
-    "&&", "||", "?:", "return@",
+    "return@",
 }
 # Round-16 (P2): scope functions whose plain-dot receiver chains are value
 # contexts (`foo.let { X() }`); anything else after `.` is a member CALL.
@@ -789,6 +799,22 @@ def _block_value_context(tokens: list, idx: int) -> int:
         if intro and (intro.isidentifier() or intro in _VALUE_CONTEXT_PREV):
             return _block_value_context(tokens, k - 1)
         return _enclosing_block_context(tokens, k + 1)
+    if prev in ("&&", "||", "?:", "+", "-", "*", "/", "%"):
+        # Round-18 (P2): binary-operator operand — resolve through the chain
+        # HEAD: `val x = flag && X()` passes (head flag's context is `=`),
+        # the discarded `fun f() { flag && X() }` rejects (fun block).
+        j = idx - 2
+        while j >= 0 and tokens[j] in ("&&", "||", "?:", "+", "-", "*", "/", "%"):
+            j -= 2
+        return _block_value_context(tokens, j)
+    if prev in ("(", "["):
+        # Round-18 (P2): "(" is an ARGUMENT position when the paren is a
+        # call's arg list (`foo(X())`, `if (X())` — head identifier before
+        # it); a grouping paren `(X())` resolves its own context.
+        pp = tokens[idx - 2] if idx >= 2 else ""
+        if pp.isidentifier():
+            return 1
+        return _block_value_context(tokens, idx - 1)
     if prev in _VALUE_CONTEXT_PREV:
         return 1
     if prev.startswith("return@"):
@@ -1965,6 +1991,31 @@ class SelfTest(unittest.TestCase):
                 problems = check_required_bindings(contract, repo_root=str(Path(td)))
                 got = (len(problems) == 0)
                 self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code!r})")
+
+    def test_operator_and_grouping_discarded_statements_rejected(self):
+        # Round-18 (P2): `&&`/`||`/`?:`/grouping-paren predecessors resolve
+        # through the chain head / the paren's own context — discarded
+        # statement operands no longer satisfy bindings, value-position
+        # operands still do.
+        import tempfile
+        CASES = [
+            ("val e = flag && TsfStore(kv)", True, "&& operand in value"),
+            ("fun f() { flag && TsfStore(kv) }", False, "discarded && statement"),
+            ("val e = x ?: TsfStore(kv)", True, "elvis operand in value"),
+            ("fun f() { x ?: TsfStore(kv) }", False, "discarded elvis statement"),
+            ("val e = (TsfStore(kv))", True, "grouping in value"),
+            ("fun f() { (TsfStore(kv)) }", False, "discarded grouping"),
+            ("fun p() { provide(TsfStore(kv)) }", True, "call argument"),
+        ]
+        for code, expect, label in CASES:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text("object C {\n  " + code + "\n}\n", encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                problems = check_required_bindings(contract, repo_root=str(Path(td)))
+                got = (len(problems) == 0)
+                self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code})")
 
     def test_interior_fragment_runon_compounds_flagged(self):
         # Round-17 (P3): run-on single-segment compounds with an INTERIOR

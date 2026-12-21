@@ -166,7 +166,10 @@ fi
 DELEG=0
 if [ "$VARIANT" = "fanout" ]; then
   DELEG=1
-  write_scout "$SUBAGENT_MODEL"
+  # Round-18 (P3): a failed scout-harness write fails the leg — the session
+  # previously proceeded (no set -e in the caller), prompting delegation to
+  # a missing/stale scout while the fanout evidence stayed green.
+  write_scout "$SUBAGENT_MODEL" || exit 1
 fi
 if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool" ]; then
   # Blind-Critic round-5 (P1): the worklog is PER-RUN — truncated at session

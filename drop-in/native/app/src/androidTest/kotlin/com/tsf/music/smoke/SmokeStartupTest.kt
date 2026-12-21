@@ -112,13 +112,25 @@ class SmokeStartupTest {
                 if (!seen.add("${k.name}.${f.name}")) continue
                 runCatching {
                     f.isAccessible = true
-                    val v = f.get(g)
+                    var v = f.get(g)
+                    // Round-18 (P2): FORCE lazy-delegate wrappers — a Lazy
+                    // field's initializer never ran otherwise, so a hollow
+                    // lazy provider passed as a non-null wrapper.
+                    if (v is kotlin.Lazy<*>) v = v.value
                     if (v == null) {
                         hollow.add("${f.name} (null)")
                     } else {
                         val vc = v.javaClass
-                        if (vc.isInterface || java.lang.reflect.Modifier.isAbstract(vc.modifiers)) {
-                            hollow.add("${f.name} (${vc.name} is not a concrete provider class)")
+                        val nm = vc.name
+                        // Round-18 (P2): stub-NAMED concrete classes (a
+                        // no-op DemoPlayerProvider) fail too — the smoke is
+                        // the compensating control for the classifier's
+                        // textual floor.
+                        if (vc.isInterface || java.lang.reflect.Modifier.isAbstract(vc.modifiers)
+                            || nm.contains("Stub") || nm.contains("Fake")
+                            || nm.contains("Demo") || nm.contains("Scaffold")
+                            || nm.contains("Mock")) {
+                            hollow.add("${f.name} (${nm} is not a concrete production provider class)")
                         }
                     }
                 }.onFailure { hollow.add("${f.name} (reflective access failed: ${it.javaClass.simpleName})") }

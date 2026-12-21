@@ -31,9 +31,19 @@ WIP_LIST="$(git ls-remote origin 'refs/heads/wip/*')" || { echo "::error::ls-rem
 # Round-12 (P3): fetch the integration ref FIRST — merged-detection
 # previously judged against a possibly-stale origin/$INTEGRATION carried by
 # whatever clone invoked the script.
-git fetch -q origin "+refs/heads/${INTEGRATION}:refs/remotes/origin/${INTEGRATION}" 2>/dev/null || {
-  echo "::warning::cannot refresh origin/${INTEGRATION} — merged-detection runs against the existing tracking ref" >&2
-}
+STALE_INTEGRATION=0
+if git fetch -q origin "+refs/heads/${INTEGRATION}:refs/remotes/origin/${INTEGRATION}" 2>/dev/null; then
+  :
+else
+  # Round-18 (P3): a failed refresh means the tracking ref may be AHEAD of
+  # the real remote (rewound/rolled back) — merged-based deletion against a
+  # stale ref could delete an unmerged wip RECOVERY branch. Fail closed:
+  # merged-detection is disabled for this run and the job flags rc=1; the
+  # opt-in stale path still works (the expected-value delete pins the wip
+  # tip either way).
+  STALE_INTEGRATION=1
+  echo "::warning::cannot refresh origin/${INTEGRATION} — merged-detection DISABLED this run (stale tracking ref risks deleting unmerged recovery branches); rc=1" >&2
+fi
 mapfile -t WIPS < <(printf '%s\n' "$WIP_LIST" | awk '{print $2}')
 [ ${#WIPS[@]} -eq 0 ] && WIPS=()
 echo "wip branches found: ${#WIPS[@]}"
@@ -43,7 +53,7 @@ for ref in "${WIPS[@]}"; do
   [ -n "$sha" ] || { echo "::warning::cannot read tip of $ref — skipping (fail-closed)" >&2; rc=1; continue; }
   git fetch -q origin "+${ref}:${ref#refs/heads/}" 2>/dev/null || true
   merged=0; stale=0; age_days="UNKNOWN"
-  if git merge-base --is-ancestor "$sha" "origin/${INTEGRATION}" 2>/dev/null; then merged=1; fi
+  if [ "$STALE_INTEGRATION" = "0" ] && git merge-base --is-ancestor "$sha" "origin/${INTEGRATION}" 2>/dev/null; then merged=1; fi
   ct="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo "::warning::age unreadable for $ref — skipping (fail-closed)" >&2; rc=1; continue; }
   if [ -n "$ct" ] && [ "$ct" -gt 0 ] 2>/dev/null; then
     age_days=$(( ( $(date +%s) - ct ) / 86400 ))
@@ -66,5 +76,6 @@ for ref in "${WIPS[@]}"; do
   fi
 done
 bash "$(dirname "$0")/claim_task.sh" sweep || rc=1
-echo "prune complete (rc=$rc)"
+[ "$STALE_INTEGRATION" = "1" ] && rc=1
+echo "prune complete (rc=$rc${STALE_INTEGRATION:+, stale-integration=merged-detection-disabled})"
 exit $rc

@@ -204,6 +204,14 @@ def _valid_runs_on(ro):
     return False
 for name, job in jobs.items():
     runs_on = job.get("runs-on")
+    # Round-18 (P2): job-level `uses` is TYPE-checked — `uses: 123` (or an
+    # empty string) previously linted green while GitHub rejects it and
+    # silently drops the workflow (the exact dead-workflow class this gate
+    # exists to kill).
+    ju = job.get("uses")
+    if ju is not None and not (isinstance(ju, str) and ju.strip()):
+        print(f"LINT-FAIL {path}: job '{name}' uses must be a non-empty string (got {ju!r})")
+        sys.exit(1)
     if "uses" not in job and not _valid_runs_on(runs_on):
         print(f"LINT-FAIL {path}: job '{name}' has empty/invalid runs-on (string, list of non-empty strings, or {{group, labels}})")
         sys.exit(1)
@@ -220,6 +228,12 @@ for name, job in jobs.items():
             sys.exit(1)
         if r is None and u is None:
             print(f"LINT-FAIL {path}: job '{name}' has a step without run/uses")
+            sys.exit(1)
+        # Round-18 (P2): a step carrying BOTH run and uses is invalid for
+        # GitHub (the workflow is rejected at registration) — the lint
+        # previously passed it.
+        if r is not None and u is not None:
+            print(f"LINT-FAIL {path}: job '{name}' step carries BOTH run and uses — GitHub invalidates the workflow")
             sys.exit(1)
 print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")
 PY

@@ -107,6 +107,12 @@ jobs:
           unset AUTH
           for slot in model-session-A model-session-B; do
             if bash .github/scripts/claim_task.sh claim "$slot"; then
+              # Round-18 (P0): set the SHELL variable too — GITHUB_ENV only
+              # feeds LATER steps, so the saturation test below previously
+              # read an always-empty shell var and OVERWROTE claimed=1 with
+              # claimed=0 (last duplicate GITHUB_OUTPUT key wins): the
+              # session NEVER ran despite a claimed slot.
+              MODEL_SESSION_SLOT="$slot"
               echo "slot=$slot" >> "$GITHUB_OUTPUT"
               echo "claimed=1" >> "$GITHUB_OUTPUT"
               echo "MODEL_SESSION_SLOT=$slot" >> "$GITHUB_ENV"
@@ -208,6 +214,12 @@ jobs:
                 GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
                 GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES \
                 LD_PRELOAD LD_LIBRARY_PATH 2>/dev/null || true
+          # Round-18 (P1): the session can ALSO write $HOME/.gitconfig (the
+          # same runner HOME across steps) — a planted GLOBAL clean filter
+          # executed at `git add` despite the local-config restore. Both
+          # global/system config files are pointed at /dev/null for these
+          # invocations (git >= 2.32 env overrides).
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
           GIT_BIN="$(command -v git)"
           G=("$GIT_BIN" -c core.fsmonitor=false -c core.attributesFile=/dev/null)
           "${G[@]}" add -A
@@ -520,7 +532,11 @@ jobs:
           # the publish job's own orchestrator row (uploaded artifact) folds
           # in as a sidecar (round-11 P1: previously overwritten and lost).
           if [ -f /tmp/orch-ledger-in/ledger.jsonl ]; then
-            python3 -c "import json,sys; rows=[json.loads(l) for l in open('/tmp/orch-ledger-in/ledger.jsonl') if l.strip()]; print(json.dumps(rows))" > /tmp/telemetry-in/orchestrator-own.json 2>/dev/null || true
+            # Round-18 (P3): per-LINE tolerant conversion — the old
+            # all-or-nothing comprehension discarded the WHOLE own-ledger
+            # artifact on one malformed line (masked by `|| true`), the
+            # same defect fixed for downloaded ledgers in round-17.
+            python3 -c 'import json,sys; exec("def _p(l):\n    try: return json.loads(l)\n    except Exception: return None"); rows=[r for r in (_p(l) for l in open("/tmp/orch-ledger-in/ledger.jsonl",encoding="utf-8",errors="ignore") if l.strip()) if isinstance(r,dict)]; print(json.dumps(rows))' > /tmp/telemetry-in/orchestrator-own.json 2>/dev/null || true
           fi
           # cross-run sidecar download (gh --pattern is the glob flag)
           # Round-14 (P3): a masked gh failure previously left the fold
@@ -633,6 +649,11 @@ jobs:
         # too instead of riding the 220-min TTL and shrinking the ≤2
         # session envelope. Trusted checkout + pristine script + tokened
         # git (the same release path the worker's cleanup job uses).
+        # Round-18 (P1): the STEP itself needs if: always() — a failed
+        # seed/persist step previously skipped it (default success()) —
+        # and the release capture is -e-safe: a REFUSED (rc=1) release
+        # previously exited the step before the tolerance grep could run.
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
           SESSION_SLOT: ${{ needs.merge.outputs.slot }}
@@ -644,13 +665,15 @@ jobs:
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
           unset AUTH
-          out="$(bash .github/scripts/claim_task.sh release "${SESSION_SLOT}" 2>&1)"
+          rc=0
+          out="$(bash .github/scripts/claim_task.sh release "${SESSION_SLOT}" 2>&1)" || rc=$?
           printf '%s\n' "$out"
           # tolerate owned-by-another/already-gone (the sweep recovers them);
           # transport failures are surfaced, not masked
           if printf '%s' "$out" | grep -qE 'transport failure|fetch failed'; then
             echo "::warning::slot release hit a transport failure — the TTL sweep is the recovery"
           fi
+          exit 0
 
       - name: Upload orchestrator telemetry + logs (run-attempt-suffixed)
         if: ${{ !cancelled() }}

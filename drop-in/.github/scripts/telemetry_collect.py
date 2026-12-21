@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import statistics
 import sys
 import tempfile
@@ -73,9 +74,18 @@ def enrich(row: dict) -> dict:
     for key in ("rework_cost_min", "invariant_delta", "token_total"):
         if key in row:
             try:
-                row[key] = float(row[key])
+                v = float(row[key])
             except (TypeError, ValueError):
                 row.pop(key)   # round-16: garbage is MISSING, not zero
+                continue
+            # Round-18 (P3): nan/inf spellings parse as floats and survive
+            # as real measurements — they poison median/fmean into NaN (the
+            # alarm comparisons then never fire) and emit invalid-JSON NaN
+            # into the ledger. Non-finite = missing.
+            if not math.isfinite(v):
+                row.pop(key)
+                continue
+            row[key] = v
     delta = row.get("invariant_delta")
     tokens = row.get("token_total")
     if delta is not None and tokens not in (None, 0):
@@ -600,6 +610,17 @@ class SelfTest(unittest.TestCase):
                 LEDGER = saved
             finally:
                 os.chdir(prev)
+
+    def test_nonfinite_metrics_popped(self):
+        # Round-18 (P3): nan/inf spellings parse as floats — they previously
+        # survived enrich as real measurements, poisoning medians into NaN
+        # (alarms silently never fire) and emitting invalid-JSON NaN.
+        row = enrich({"rework_cost_min": "nan", "invariant_delta": float("inf"),
+                      "token_total": "1e999"})
+        self.assertNotIn("rework_cost_min", row)
+        self.assertNotIn("invariant_delta", row)
+        self.assertNotIn("token_total", row)
+        self.assertNotIn("invariant_delta_per_100k_tokens", row)
 
     def test_streak_tiebreak_by_ledger_position(self):
         # Round-16 (P3): same-second rows order by LEDGER POSITION (append

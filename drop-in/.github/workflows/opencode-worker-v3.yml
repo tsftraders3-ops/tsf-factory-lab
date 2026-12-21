@@ -126,6 +126,12 @@ jobs:
           unset AUTH
           for slot in model-session-A model-session-B; do
             if bash .github/scripts/claim_task.sh claim "$slot"; then
+              # Round-18 (P0): set the SHELL variable too — GITHUB_ENV only
+              # feeds LATER steps, so the saturation test below previously
+              # read an always-empty shell var and OVERWROTE claimed=1 with
+              # claimed=0 (last duplicate GITHUB_OUTPUT key wins): the
+              # session NEVER ran despite a claimed slot.
+              MODEL_SESSION_SLOT="$slot"
               echo "slot=$slot" >> "$GITHUB_OUTPUT"
               echo "claimed=1" >> "$GITHUB_OUTPUT"
               echo "MODEL_SESSION_SLOT=$slot" >> "$GITHUB_ENV"
@@ -164,6 +170,11 @@ jobs:
           echo "role=${ROLE}" >> "$GITHUB_OUTPUT"
 
       - name: Claim the work lease (tokened NON-model step — the mutex before work)
+        # Round-18 (P1): gated on a claimed model-session slot — a saturated
+        # deferral previously still claimed lane-<role>, ran full setup, and
+        # depended on cleanup to release (a transport failure there rode the
+        # 220-min TTL and blocked the lane).
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -276,6 +287,12 @@ jobs:
                 GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
                 GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES \
                 LD_PRELOAD LD_LIBRARY_PATH 2>/dev/null || true
+          # Round-18 (P1): the session can ALSO write $HOME/.gitconfig (the
+          # same runner HOME across steps) — a planted GLOBAL clean filter
+          # executed at `git add` despite the local-config restore. Both
+          # global/system config files are pointed at /dev/null for these
+          # invocations (git >= 2.32 env overrides).
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
           GIT_BIN="$(command -v git)"
           G=("$GIT_BIN" -c core.fsmonitor=false -c core.attributesFile=/dev/null)
           "${G[@]}" add -A

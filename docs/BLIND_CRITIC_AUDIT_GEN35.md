@@ -38,6 +38,8 @@ just reading code.
 | 16 | 50824689003 | **P0=0 P1=6 P2=8 P3=6** | P0 cleared by the round-15 repairs. P1s: `_controlling_kw_context` matched keywords NESTED in a preceding arm's expression (wrong controller — false pos AND false neg); ownership ignored colonless `include("evil")` and stripped interpolated `include("$m")` as literals (zero gaps for unowned modules); lease-cleanup required `session_started` so PRE-session failures (SDK/model/lint — after the claim) orphaned the lease for 220 min; the "tokenless" gate left `ACTIONS_RUNTIME_TOKEN` readable by patched code; no global model-SESSION cap (3 concurrent sessions possible vs the evidenced ≤2); the migration guide never stated scheduled workflows must live on the DEFAULT branch. P2s: plain `.let`/`.run` receivers rejected; single-file allow_paths crashed the gate; all-or-nothing ledger conversion + source deletion; fold top-level glob + unconditional rc 0; prune `0000` TTL; e4c any-mention entries + crashed-probe misclassification. P3s: TTL<max-path; $var fusion; garbage-metric zeroing; streak stable-sort ties; scout-write checks; asset word-splitting |
 | 17 | 50836462281 | **P0=0 P1=1 P2=6 P3=8** | ONE P1 left: the patch-export step's `git add`/`git diff` run in the session-writable worktree AFTER the model — a planted `.git/config` clean-filter/fsmonitor/textconv driver would EXECUTE with the runner's ACTIONS_RUNTIME_TOKEN in env (GITHUB_ENV/GITHUB_PATH poisoning survives into the upload too). P2s: classifier rejects constructions after a prior statement in value blocks and catch arms; lint passes `uses:""`/`run:42`/`runs-on:[""]` and rejects the valid {group,labels} form; smoke hollow-graph check misses INHERITED fields and accepts stub providers; symlink riders (yaml -> a/b); the round-16 shared concurrency group STARVES pending jobs (new arrivals cancel them); pool probes classify rc=124-with-work as failed and rc=0-no-work as alive. P3s: interior-fragment run-ons; flattening collisions; runs-vs-eff-samples alarm gate; nonce in the CI log; masked cleanup releases; hygiene asset listing; scout cat-writes; QA prompt cites TS v5.3.0 in a Kotlin app |
 
+| 18 | 50841506454 | **P0=1 P1=3 P2=4 P3=6** | REGRESSION in my own round-17 slot machinery: the slot-claim loop tested the shell var it never set (GITHUB_ENV feeds only LATER steps) — claimed=0 OVERWROTE claimed=1 (last duplicate key wins) so the session NEVER ran despite a claimed slot. P1s: the lane-claim step lacked the claimed gate (deferrals still claimed lane leases); the telemetry slot-release step lacked if:always() and its capture died under bash -e on a REFUSED release; the export hardening missed session-writable $HOME/.gitconfig (planted GLOBAL clean filters still executed). P2s: lint passed job-level `uses: 123` and steps with BOTH run+uses; `&&`/`?:`/grouping predecessors blanket-accepted discarded statements; the smoke missed lazy-wrapper and stub-NAMED concrete providers. P3s: stale-integration merged-deletion; demographic/stubbornly false-positives; nan/inf telemetry poison; all-or-nothing own-ledger conversion; write_scout return ignored; guide desync (concurrency group text, 48 vs 50 tests) |
+
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
 round-9 run finished, citing a run id that does not exist. The corrected
@@ -271,6 +273,59 @@ real-tree calibration identical before/after the batch (38 genuine DemoCatalog
 debt, 0 bindings/manifest/ownership problems); the live lease CAS drill
 re-run green (CAS, exactly-one-winner race, clean branch list, zero workflow
 triggers, nonce releases, zero leftover refs).
+
+### Round-18 fix chain (the P0 + P1s + P2/P3 batch)
+
+43. **Slot-claim shell variable (P0-R18 — my own round-17 regression)** →
+    the claim loop now sets `MODEL_SESSION_SLOT="$slot"` in the SHELL as
+    well as `$GITHUB_ENV` — the saturation test previously read a variable
+    that only exists for LATER steps, so `claimed=0` always overwrote
+    `claimed=1` (last duplicate GITHUB_OUTPUT key wins) and the session
+    NEVER ran despite a claimed slot. Both workflows.
+44. **Deferral claims nothing (P1-R18)** → the lane-claim step is gated on
+    `steps.slot.outputs.claimed == '1'` — a saturated deferral no longer
+    claims a lane lease that only cleanup would release.
+45. **Telemetry slot release is unconditional and -e-safe (P1-R18)** → the
+    step gained `if: always()` (a failed seed/persist previously skipped
+    it under the default success()) and the release capture is
+    `out="$(...)" || rc=$?` — a REFUSED (rc=1) release no longer exits the
+    step before the tolerance grep.
+46. **Export git neutralizes GLOBAL config (P1-R18)** → both export steps
+    export `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null` — the
+    session shares the runner HOME across steps and a planted
+    `$HOME/.gitconfig` clean filter still executed at `git add` despite
+    the local-config restore.
+47. **Lint shape P2s (R18)** → job-level `uses` must be a non-empty string
+    (`uses: 123` no longer lints green); a step carrying BOTH `run` and
+    `uses` fails (GitHub invalidates the workflow at registration).
+48. **Classifier operator/grouping resolution (P2-R18)** → `&&`/`||`/`?:`
+    /arithmetic predecessors resolve through the chain HEAD (`val x =
+    flag && X()` passes; the discarded `fun f() { flag && X() }` rejects);
+    a `(` prev is an argument position when a call identifier precedes the
+    paren, else the grouping paren's own context decides (`val x = (X())`
+    passes; the discarded `(X())` rejects). Selftested per case.
+49. **Smoke lazy-force + stub names (P2-R18)** → the hollow-graph walk
+    forces `Lazy` wrappers (`.value`) and rejects stub-NAMED concrete
+    classes (Stub/Fake/Demo/Scaffold/Mock in the runtime class name) — a
+    hollow lazy provider or a no-op stub class no longer passes.
+50. **P3 batch** → prune disables merged-based deletion (rc=1) when the
+    integration refresh FAILS (a stale tracking ref could delete unmerged
+    recovery branches); demographic/demographics/demographer/stubbornly
+    join ORDINARY_PREFIX_WORDS; nan/inf metric spellings are POPPED in
+    enrich (medians no longer poison to NaN, the ledger stays valid JSON);
+    the orchestrator's own-ledger conversion is per-LINE tolerant; the
+    e4c fanout variant fails the leg when the scout harness write fails;
+    the migration guide's envelope text describes the slot leases (the
+    round-16 concurrency group text was stale) and the 50-test count.
+
+**Live verification of the round-18 batch (all before the round-19
+submission):** verify_wiring selftests 50 → **51/51 green** (1 new operator/
+grouping regression test); telemetry 15 → **16/16 green** (nan/inf test);
+claim selftest; workflow_lint green on all three drop-in workflows +
+REQUIRED dispatchability; real-tree calibration identical before/after the
+batch (38 genuine DemoCatalog debt, 0 bindings/manifest/ownership
+problems); the live lease CAS drill re-run green (CAS, exactly-one-winner
+race, nonce releases, zero leftover refs).
 
 27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
     inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the

@@ -222,9 +222,12 @@ additional lanes as QUEUE depth, not as concurrent session count.
 
 - Do not exceed 16 concurrent jobs or dispatch faster than 1/30 s sustained.
 - Do not exceed the model-SESSION concurrency envelope: the Gen-3.5
-  workflows cap concurrent sessions via the shared `opencode-model-session`
-  job-level concurrency group (round-16) — keep additional lanes as QUEUE
-  depth, never as concurrent sessions.
+  workflows cap concurrent cross-workflow sessions via TWO SLOT LEASES
+  (`refs/factory/leases/model-session-A`/`-B`, claimed before the session
+  step and released by publish/cleanup/telemetry — round-17/18; a shared
+  job-level concurrency group was tried in round-16 and REMOVED: it starved
+  pending jobs). Keep additional lanes as QUEUE depth, never as concurrent
+  sessions.
 - Do not create issues/PRs beyond ≤ 30/hour (secondary content-creation limit
   80/min, 500/h — margin required).
 - Do not merge any change that weakens verification (anti-cheat, invariant
@@ -240,7 +243,7 @@ additional lanes as QUEUE depth, not as concurrent session count.
 - [ ] `workflow_lint.sh` green on all workflows (structure + KNOWN trigger
       keys + REQUIRED list); heartbeat zero misses, zero duplicate P0s; every
       scheduled workflow VERIFIED to fire from the DEFAULT branch (R0.3).
-- [ ] `verify_wiring.py --selftest` green (48 tests, round-16 state); gate
+- [ ] `verify_wiring.py --selftest` green (50 tests, round-18 state); gate
       blocking BEFORE publish; `WIRING GATE: PASS` on the next orchestrator
       publish.
 - [ ] androidTest smoke suite green on API 36 headless emulator in tester run;
