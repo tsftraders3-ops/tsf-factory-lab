@@ -54,7 +54,13 @@ def _find_free_limit(obj) -> bool:
     if isinstance(obj, dict):
         t = str(obj.get("type", ""))
         s = obj.get("status")
-        if "free-limit" in t.lower() or s == 429:
+        # Round-22 (P3): a STRING status ('429') previously read as
+        # not-a-limit — normalize numeric strings before comparing.
+        try:
+            s_num = int(s) if isinstance(s, str) and s.strip().isdigit() else s
+        except (TypeError, ValueError):
+            s_num = s
+        if "free-limit" in t.lower() or s_num == 429:
             return True
         return any(_find_free_limit(v) for v in obj.values())
     if isinstance(obj, list):
@@ -68,7 +74,16 @@ def _find_retry_after(obj):
     if isinstance(obj, dict):
         for k in ("retryAfterMs", "retry_after_ms", "retry-after-ms"):
             v = obj.get(k)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if isinstance(v, bool):
+                continue
+            # Round-22 (P3): numeric STRINGS coerce; garbage ('soon') is
+            # None — a string value previously flowed raw into the driver's
+            # JSON fragment and corrupted the metrics row.
+            if isinstance(v, str):
+                if v.strip().isdigit():
+                    return int(v)
+                continue
+            if isinstance(v, (int, float)):
                 return v
         for v in obj.values():
             r = _find_retry_after(v)

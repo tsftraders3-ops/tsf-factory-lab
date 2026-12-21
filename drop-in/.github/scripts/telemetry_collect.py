@@ -93,6 +93,15 @@ def enrich(row: dict) -> dict:
                 row.pop(key)   # NaN/Inf = missing (round-18 rule, all fields)
                 continue
             row[key] = float(v)
+    # Round-22 (P3): STRING flags ('true'/'false') count as truthy in
+    # report()'s counting — 'false' counted as rate-limited. Coerce.
+    for key in ("rate_limited", "conflicts"):
+        if key in row and isinstance(row[key], str):
+            low = row[key].strip().lower()
+            if low in ("true", "false"):
+                row[key] = 1.0 if low == "true" else 0.0
+            else:
+                row.pop(key)
     for key in ("rework_cost_min", "invariant_delta", "token_total"):
         if key in row and not isinstance(row[key], float):
             try:
@@ -590,17 +599,28 @@ class SelfTest(unittest.TestCase):
                 os.chdir(prev)
 
     def test_report_fires_model_alarm(self):
+        # Round-22 (P3): drives PRODUCTION gating (eff_samples, not runs) —
+        # the old replica asserted the retired runs >= 3 gate.
         rows = [
             {"model": "weak-model", "queue_wait_s": 1, "rework_cost_min": 1,
              "invariant_delta_per_100k_tokens": 0.1} for _ in range(4)
         ]
         alarms = []
         for v in per_model_verdict(rows):
-            if (v["runs"] >= ALARMS["min_runs_per_model_verdict"]
+            if (v.get("eff_samples", 0) >= ALARMS["min_runs_per_model_verdict"]
                     and v["invariants_per_100k_mean"] is not None
                     and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
                 alarms.append(v["model"])
         self.assertEqual(alarms, ["weak-model"])
+        # rows WITHOUT efficiency samples never alarm on the run count
+        rows2 = [{"model": "m2", "queue_wait_s": 1} for _ in range(5)]
+        alarms2 = []
+        for v in per_model_verdict(rows2):
+            if (v.get("eff_samples", 0) >= ALARMS["min_runs_per_model_verdict"]
+                    and v["invariants_per_100k_mean"] is not None
+                    and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
+                alarms2.append(v["model"])
+        self.assertEqual(alarms2, [])
 
     def test_fold_quarantines_non_dict_ledger_lines(self):
         # Blind-Critic round-9 (P2): a scalar ledger line (`42`) crashed the

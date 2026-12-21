@@ -46,6 +46,8 @@ just reading code.
 
 | 21 | 50851559916 | **P0=2 P1=1 P2=7 P3=6** | REGRESSIONS from my round-20 edits: 12 `if: ${ ... }` single-brace expressions (my setup-gating typo — parse error or literal-truthy dead gating); the merge output name case (`merge_base_sha` defined, `MERGE_BASE_SHA` read — dead-but-green merge train, latent since round-12). P1: the round-20 bool-pop deleted rate_limited/conflicts FLAGS — both regression alarms read 0% forever. P2s: run-on segments inside compounds evade; generic extension declarations + 2-segment receivers satisfy call bindings; push failures still collapse to CLAIM_LOST; slot loops discard the claim rc; TTL 220 < the 260-min worst case; NoOp/anonymous providers pass the smoke; scouts bypass the ≤2 envelope. P3s: whitespace-only REQUIRED; unbounded TTL arithmetic + immortal future-dated leases; release-listing transport; --days validation; duplicate pool-probe rows; single-shape free-limit parsing |
 
+| 22 | 50855496542 | **P0=0 P1=3 P2=5 P3=8** | P1s: the slot loop's rc-capture assignment died under bash -e (slot B never tried — my round-21 regression); the `(`/`[` classifier blanket-accepts keyword-headed conditions (discarded `if (flag && X()) {}` re-admitted what round-18 rejected); call-mode rejects expression-body functions (`fun i() = Sym.install()`). P2s: the AndroidSqliteDriver call-mode contract assumption REFUTED on the real tree (install() factory — calibration green); job-level single-brace if bypassed the lint; bare manifest names pass; the smoke false-fails companion/nested/callback fields; preflight/mechanics grep the prompt echo. P3s: lint type-check order; stale-delete transport masquerade; duplicate identifier yields; :core:testing unscanned; string flags; replica selftests; string status/retry parsing |
+
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
 round-9 run finished, citing a run id that does not exist. The corrected
@@ -484,6 +486,53 @@ drop-in workflows (+ whitespace-REQUIRED and duplicate-on fixtures
 verified); real-tree calibration identical before/after (38 genuine
 DemoCatalog debt, 0 bindings/manifest/ownership problems); the live lease
 CAS drill re-run green.
+
+### Round-22 fix chain (the three P1s + P2/P3 batch)
+
+73. **Slot-loop rc under `bash -e` (P1-R22 — my round-21 regression)** →
+    the claim capture is `rc_claim=0; out="$(…)" || rc_claim=$?` — the
+    plain assignment of an expected-rc-1 substitution exited the step
+    before rc_claim was read (slot B never tried; the deferral became a
+    hard job failure).
+74. **Keyword-headed conditions (P1-R22)** → `if/when/while/for/catch`
+    before a `(` resolve through the keyword's own (controlling) context —
+    a discarded `if (flag && X()) {}` is rejected again; `[` resolves its
+    own context instead of blanket-accepting identifier heads.
+75. **Expression-body functions (P1-R22)** → call-mode treats a candidate
+    as a declaration only when there is NO `=` between the `fun` and the
+    symbol — `fun i() = Sym.install()` satisfies its binding,
+    `fun <T> Sym.install() {}` (a declaration) still rejects.
+76. **Lint + manifest + smoke (P2-R22)** → the single-brace `if:` check
+    covers JOB-level expressions; the step loop type-checks before
+    `.get`; a BARE manifest service name verifies only when the contract
+    service is itself bare (a dotted contract requires relative-dot or
+    namespace-qualified declarations); the smoke walk skips
+    static/companion/synthetic fields and function-typed callbacks, and
+    stub names match on SIMPLE-name segments (raw `$`-containing names
+    false-failed nested production classes).
+77. **e4c + telemetry (P2/P3-R22)** → preflight/mechanics tokens are
+    counted from ASSISTANT text only (the raw stream echoes the user
+    prompt — a crashed turn passed as usable); e4c_parse coerces
+    numeric-string statuses ('429') and retries; telemetry string flags
+    ('true'/'false') are coerced in enrich (the truthiness counting read
+    'false' as rate-limited); the model-alarm selftest drives the
+    production eff_samples gate.
+78. **Dedup + coverage + transport (P3-R22)** → identifier violations
+    yield once per token offset (the per-segment and prefix loops double-
+    counted); :core:testing joins the scan roots (DodgeCorpus.kt scanned;
+    calibration unchanged at 38); stale-delete failures re-probe and
+    classify (PRESENT = lost race; absent/transport = loud rc-2); the
+    AndroidSqliteDriver call-mode P2 was DISPOSITIONED as refuted — the
+    real tree wires the driver via its install() factory (TsfContainer.kt
+    line 52, live-calibrated).
+
+**Live verification of the round-22 batch (all before the round-23
+submission):** verify_wiring selftests 52/52; telemetry 16/16; claim
+selftest; workflow_lint green on all three drop-in workflows + the
+job-level single-brace fixture verified; real-tree calibration identical
+before/after (38 genuine DemoCatalog debt, 0 bindings/manifest/ownership
+problems — :core:testing scanned, zero new hits); the live lease CAS drill
+re-run green.
 
 27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
     inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the

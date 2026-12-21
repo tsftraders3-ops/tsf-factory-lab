@@ -148,7 +148,10 @@ if [ "$VARIANT" = "mechanics" ]; then
     --format json --model "$MODEL" "Reply with exactly MECH_OK_1 and nothing else." \
     > "$DIR/turn-m1.jsonl" 2> "$DIR/turn-m1.err"
   RC=$?
-  OK1="$(grep -c "MECH_OK_1" "$DIR/turn-m1.jsonl" 2>/dev/null || true)"; OK1="${OK1:-0}"
+  # Round-22 (P2): the token is counted from ASSISTANT text only (the raw
+  # stream echoes the user prompt as a text part — a crashed turn that
+  # merely contains the prompt then passed as usable).
+  OK1="$(python3 "$(dirname "$0")/e4c_parse.py" "$DIR/turn-m1.jsonl" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(1 if "MECH_OK_1" in (d.get("assistant_text_tail") or "") else 0)' || true)"; OK1="${OK1:-0}"
   case "$OK1" in ''|*[!0-9]*) OK1=0;; esac
   emit mechanics "model_accept_rc_${RC}" "\"model\":\"$MODEL\",\"ok_text\":${OK1}"
   if [ "$RC" -ne 0 ] || [ "$OK1" = "0" ]; then
@@ -190,7 +193,9 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
   PRC=$?; P1T="$(date +%s)"
   PM="$(parse_session "$DIR/preflight.jsonl")"
   PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
-  POK="$(grep -c "PRE_OK" "$DIR/preflight.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
+  # Round-22 (P2): assistant-text-only token (the prompt echo passed a
+  # crashed preflight before).
+  POK="$(python3 "$(dirname "$0")/e4c_parse.py" "$DIR/preflight.jsonl" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(1 if "PRE_OK" in (d.get("assistant_text_tail") or "") else 0)' || true)"; POK="${POK:-0}"
   case "$POK" in ''|*[!0-9]*) POK=0;; esac
   PRE_EXHAUSTED=0
   if [ "$PFL" = "1" ]; then

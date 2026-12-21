@@ -104,7 +104,11 @@ jobs:
           # revoked token or broken nonce source never masquerades as
           # saturation; the old post-loop probe could not distinguish).
           for slot in model-session-A model-session-B; do
-            out_claim="$(bash .github/scripts/claim_task.sh claim "$slot" 2>&1)"; rc_claim=$?
+            # Round-22 (P1): the assignment places an EXPECTED-rc-1 command
+            # substitution in the loop body — GitHub's default `bash -e`
+            # exits the step before rc_claim is read (slot B never tried).
+            rc_claim=0
+            out_claim="$(bash .github/scripts/claim_task.sh claim "$slot" 2>&1)" || rc_claim=$?
             printf '%s\n' "$out_claim"
             if [ "$rc_claim" -eq 0 ]; then
               # Round-18 (P0): set the SHELL variable too — GITHUB_ENV only

@@ -307,6 +307,9 @@ ORDINARY_STEMS = {w for word in ORDINARY_PREFIX_WORDS for w in _stems(word)}
 
 
 def scan_identifier_tokens(code: str):
+    seen_offsets = set()   # Round-22 (P3): one violation per token — the
+    # per-segment edge loop and the prefix loop could both yield the same
+    # offset, inflating violation counts.
     """Yield identifier tokens where a placeholder fragment appears —
     (a) as a SEGMENT of a compound identifier (stubPlayer, FakeLyrics,
     DEMO_CATALOG -> [DEMO, CATALOG], StubbedPlayer -> stem 'stub',
@@ -337,7 +340,9 @@ def scan_identifier_tokens(code: str):
         if len(segments) >= 2:
             stems = [c for s in segments for c in _stems(s)]
             if any(s in frag_set for s in stems):
-                yield m.start(), tok
+                if m.start() not in seen_offsets:
+                    seen_offsets.add(m.start())
+                    yield m.start(), tok
                 continue
             # Round-21 (P2): per-segment edge/interior run-on tests —
             # `playerfakeInstance` / `getMyfakeplayerInstance` evaded the
@@ -351,7 +356,9 @@ def scan_identifier_tokens(code: str):
                     if (slow.startswith(f) and len(slow) > len(f) + 2) \
                             or (slow.endswith(f) and len(slow) > len(f) + 2) \
                             or (len(slow) >= 2 * len(f) + 3 and f in slow):
-                        yield m.start(), tok
+                        if m.start() not in seen_offsets:
+                            seen_offsets.add(m.start())
+                            yield m.start(), tok
                         break
                 else:
                     continue
@@ -365,7 +372,9 @@ def scan_identifier_tokens(code: str):
                     continue
                 for f in frag_set:
                     if seg.startswith(f) and len(seg) > len(f) + 2:
-                        yield m.start(), tok
+                        if m.start() not in seen_offsets:
+                            seen_offsets.add(m.start())
+                            yield m.start(), tok
                         break
                 else:
                     continue
@@ -379,7 +388,9 @@ def scan_identifier_tokens(code: str):
         # (Fakes, Stubbed -> stem 'stub').
         if tok[0].isupper():
             if low in frag_set or any(c in frag_set for c in _stems(tok)):
-                yield m.start(), tok
+                if m.start() not in seen_offsets:
+                    seen_offsets.add(m.start())
+                    yield m.start(), tok
                 continue
         # round-11 (P2): lowercase-concat compounds — the prefix test now runs
         # for every case shape (fakeplayer, fakeplayerInstance, demoplayer),
@@ -393,10 +404,14 @@ def scan_identifier_tokens(code: str):
             continue
         for f in frag_set:
             if bare.startswith(f) and len(bare) > len(f) + 2:
-                yield m.start(), tok
+                if m.start() not in seen_offsets:
+                    seen_offsets.add(m.start())
+                    yield m.start(), tok
                 break
             if bare.endswith(f) and len(bare) > len(f) + 2:
-                yield m.start(), tok
+                if m.start() not in seen_offsets:
+                    seen_offsets.add(m.start())
+                    yield m.start(), tok
                 break
             # Round-17 (P3): INTERIOR fragment on a run-on single-segment
             # compound (myfakeplayer, playerfakeinstance, getdemoplayer) —
@@ -406,7 +421,9 @@ def scan_identifier_tokens(code: str):
             # outside the trip range; ordinary-stem exemption above still
             # applies first.
             if len(bare) >= len(f) + 5 and f in bare:
-                yield m.start(), tok
+                if m.start() not in seen_offsets:
+                    seen_offsets.add(m.start())
+                    yield m.start(), tok
                 break
 
 
@@ -601,7 +618,10 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
                 stmt = re.sub(r"^[^;{}]*$", "", prefix[-60:]) if re.search(r"[;{}]", prefix) else ""
                 boundary = max(prefix.rfind(";"), prefix.rfind("{"), prefix.rfind("}"))
                 since = prefix[boundary + 1:] if boundary >= 0 else prefix
-                if re.search(r"\bfun\b", since):
+                # Round-22 (P1): expression-body functions (`fun i() =
+                # Sym.install()`) have an '=' between the fun and the symbol —
+                # a DECLARATION (`fun <T> Sym.install() {}`) never does.
+                if re.search(r"\bfun\b", since) and not re.search(r"=", since):
                     continue   # declaration, not an invocation
                 # Round-15 (P2): the PREVIOUS SIGNIFICANT CHARACTER decides —
                 # a dot (member call, even across lines/stripped comments)
@@ -859,9 +879,18 @@ def _block_value_context(tokens: list, idx: int) -> int:
         return _block_value_context(tokens, j)
     if prev in ("(", "["):
         # Round-18 (P2): "(" is an ARGUMENT position when the paren is a
-        # call's arg list (`foo(X())`, `if (X())` — head identifier before
-        # it); a grouping paren `(X())` resolves its own context.
+        # call's arg list (`foo(X())`); a grouping paren `(X())` resolves
+        # its own context.
+        # Round-22 (P1): KEYWORD-headed parens (if/when/while/for/catch)
+        # are CONDITIONS, not call arg lists — a discarded
+        # `if (flag && X()) {}` re-admitted what round-18 rejected. The
+        # keyword's own (controlling) context decides; `[` resolves its
+        # own context instead of blanket-accepting identifier heads.
         pp = tokens[idx - 2] if idx >= 2 else ""
+        if pp in ("if", "when", "while", "for", "catch"):
+            return _block_value_context(tokens, idx - 2)
+        if prev == "[":
+            return _block_value_context(tokens, idx - 1)
         if pp.isidentifier():
             return 1
         return _block_value_context(tokens, idx - 1)
@@ -1043,7 +1072,12 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
         # namespace-resolved name, or a same-namespace SUBPACKAGE declaration
         # whose LAST component equals the required service exactly.
         def _ok(d: str) -> bool:
-            if d == service or d == "." + service:
+            # Round-22 (P2): a BARE declaration (`android:name="PlaybackService"`)
+            # resolves to the DEFAULT package, not the app's service —
+            # acceptable only when the contract service is itself bare.
+            if d == service:
+                return "." not in service
+            if d == "." + service:
                 return True
             if "." in service:
                 return d == service

@@ -223,10 +223,12 @@ for name, job in jobs.items():
         print(f"LINT-FAIL {path}: job '{name}' has empty/invalid runs-on (string, list of non-empty strings, or {{group, labels}})")
         sys.exit(1)
     for st in job.get("steps", []) or []:
-        r, u = st.get("run"), st.get("uses")
+        # Round-22 (P3): the type check runs BEFORE the .get calls — a
+        # scalar step raised AttributeError instead of the LINT-FAIL.
         if not isinstance(st, dict):
-            print(f"LINT-FAIL {path}: job '{name}' has a step without run/uses")
+            print(f"LINT-FAIL {path}: job '{name}' has a non-mapping step")
             sys.exit(1)
+        r, u = st.get("run"), st.get("uses")
         if r is not None and not (isinstance(r, str) and r.strip()):
             print(f"LINT-FAIL {path}: job '{name}' step run must be a non-empty string (got {r!r})")
             sys.exit(1)
@@ -305,6 +307,12 @@ for cron in schedules:
 # is either a registration parse error or a literal truthy string — dead
 # gating) are rejected BEFORE GitHub ever sees them.
 for name, job in jobs.items():
+    # Round-22 (P2): the single-brace check covers JOB-LEVEL if too — the
+    # gating-critical form in the publish/cleanup jobs of these workflows.
+    jcond = job.get("if")
+    if isinstance(jcond, str) and re.search(r"\$\{(?!\{)", jcond):
+        print(f"LINT-FAIL {path}: job '{name}' has a single-brace if expression: {jcond!r} — must be a double-brace expression or a bare expression")
+        sys.exit(1)
     for st in job.get("steps", []) or []:
         if not isinstance(st, dict):
             continue

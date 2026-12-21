@@ -179,10 +179,23 @@ do_claim() {
       }
     elif [ "$age" -gt "$TTL_MINUTES" ]; then
       echo "::notice::factory/leases/$task stale (${age}m > ${TTL_MINUTES}m); sweeping (expected-value delete) and reclaiming"
-      expected_value_delete "$(lease_ref "$task")" "$sha" || {
-        echo "CLAIM_LOST factory/leases/$task (stale delete lost the race — another claimer moved first)"
-        return 1
-      }
+      if ! expected_value_delete "$(lease_ref "$task")" "$sha"; then
+        # Round-22 (P3): a stale-delete failure is NOT necessarily a lost
+        # race — re-probe: ref PRESENT = lost race (rc 1); ref ABSENT or
+        # transport = LOUD rc 2 with stderr surfaced.
+        git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1
+        SDRC=$?
+        if [ "$SDRC" -eq 0 ]; then
+          echo "CLAIM_LOST factory/leases/$task (stale delete lost the race — another claimer moved first)"
+          return 1
+        elif [ "$SDRC" -eq 2 ]; then
+          echo "CLAIM_TRANSPORT factory/leases/$task (stale delete failed AND ref gone — auth/transport) — NOT a lost race" >&2
+          return 2
+        else
+          echo "CLAIM_TRANSPORT factory/leases/$task (stale delete + re-probe transport rc=$SDRC) — NOT a lost race" >&2
+          return 2
+        fi
+      fi
     else
       echo "CLAIM_LOST factory/leases/$task held (age ${age}m)"
       return 1

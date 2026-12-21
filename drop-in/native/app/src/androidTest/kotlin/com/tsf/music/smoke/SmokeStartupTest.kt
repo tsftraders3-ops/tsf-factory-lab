@@ -109,10 +109,16 @@ class SmokeStartupTest {
         val seen = mutableSetOf<String>()
         while (k != null) {
             for (f in k.declaredFields) {
+                // Round-22 (P2): STATIC/companion/synthetic fields are not
+                // provider instances (a Companion field false-failed
+                // legitimate graphs); function-typed fields are callbacks,
+                // not providers.
+                if (java.lang.reflect.Modifier.isStatic(f.modifiers) || f.isSynthetic) continue
                 if (!seen.add("${k.name}.${f.name}")) continue
                 runCatching {
                     f.isAccessible = true
                     var v = f.get(g)
+                    if (v is kotlin.Function<*>) return@runCatching   // callback field — not a provider
                     // Round-18 (P2): FORCE lazy-delegate wrappers — a Lazy
                     // field's initializer never ran otherwise, so a hollow
                     // lazy provider passed as a non-null wrapper.
@@ -121,25 +127,18 @@ class SmokeStartupTest {
                         hollow.add("${f.name} (null)")
                     } else {
                         val vc = v.javaClass
-                        val nm = vc.name
-                        // Round-18 (P2): stub-NAMED concrete classes (a
-                        // no-op DemoPlayerProvider) fail too — the smoke is
-                        // the compensating control for the classifier's
-                        // textual floor.
-                        // Round-21 (P2): anonymous/synthetic/lambda classes
-                        // and NoOp/Empty/Null/Dummy/Placeholder-NAMED concrete
-                        // stubs also fail — a no-op provider passed every
-                        // concrete-class check otherwise.
+                        // Round-22 (P2): stub names match on the SIMPLE
+                        // name segments (raw \$-containing names false-fail
+                        // nested production classes like Graph\$Provider).
+                        val simple = vc.simpleName.ifEmpty { vc.name.substringAfterLast('.') }
+                        val segs = simple.split(Regex("(?<=[a-z])(?=[A-Z])|_"))
+                        // Round-21 (P2): anonymous/synthetic/lambda classes and
+                        // NoOp/Empty/Null/Dummy/Placeholder-named stubs fail.
                         if (vc.isInterface || java.lang.reflect.Modifier.isAbstract(vc.modifiers)
-                            || vc.isAnonymousClass || vc.isSynthetic
-                            || nm.contains("$") || nm.startsWith("kotlin.jvm.functions")
-                            || nm.contains("Lambda") || nm.contains("$Lambda")
-                            || nm.contains("Stub") || nm.contains("Fake")
-                            || nm.contains("Demo") || nm.contains("Scaffold")
-                            || nm.contains("Mock") || nm.contains("NoOp")
-                            || nm.contains("Empty") || nm.contains("Null")
-                            || nm.contains("Dummy") || nm.contains("Placeholder")) {
-                            hollow.add("${f.name} (${nm} is not a concrete production provider class)")
+                            || vc.isAnonymousClass
+                            || simple.startsWith("kotlin.jvm.functions") || simple.contains("Lambda")
+                            || segs.any { s -> listOf("Stub", "Fake", "Demo", "Scaffold", "Mock", "NoOp", "Empty", "Null", "Dummy", "Placeholder").any { it == s } }) {
+                            hollow.add("${f.name} (${vc.name} is not a concrete production provider class)")
                         }
                     }
                 }.onFailure { hollow.add("${f.name} (reflective access failed: ${it.javaClass.simpleName})") }
