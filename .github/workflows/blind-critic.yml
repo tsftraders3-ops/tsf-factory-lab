@@ -1,0 +1,48 @@
+name: blind-critic
+# Gen-3.5 gauntlet — isolated adversarial critic pass over the deliverables.
+# The critic (muse-ember-1.1-free preferred, deepseek#max fallback) receives
+# ONLY raw code/YAML/logs — zero prior justification context. Every P0/P1 it
+# finds must be fixed, re-tested live, and re-submitted until 0 P0 / 0 P1
+# (docs/BLIND_CRITIC_AUDIT_GEN35.md is the running evidence ledger).
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'audit round label'
+        default: 'round1'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  critic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run blind critic (isolated, raw files only)
+        run: |
+          set +e
+          bash bench/blind_critic.sh 2>&1 | tee /tmp/blind-critic-run.log
+          cat /tmp/blind-critic/verdict.txt 2>/dev/null || echo "no verdict file"
+          # The job SUCCEEDS when a verdict was produced (findings are data,
+          # not failures). Only a dead critic (no verdict) fails the job.
+          grep -q "NO_VERDICT" /tmp/blind-critic/verdict.txt 2>/dev/null && exit 1
+          exit 0
+
+      - name: Upload critic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blind-critic-${{ inputs.label }}
+          retention-days: 30
+          path: /tmp/blind-critic/
+          if-no-files-found: ignore
