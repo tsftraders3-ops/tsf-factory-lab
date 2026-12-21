@@ -30,7 +30,8 @@ just reading code.
 | 8 | 50766175840 | **P0=3 P1=5** | cron `*/N` over-rejection (the orchestrator's own cron was being refused); output-wiring `merge_base_sha` read from the wrong record (`:?` guard always failing); worker trust boundary extended to the TWO-JOB worker redesign; heartbeat `!cancelled`; strict construction value-context whitelist; prune opt-in; export on `!cancelled`; e4c preflight distinguishes preflight_failed from pre_exhausted |
 | 9 | 50767581422 | **P0=1 P1=4 P2=10 P3=4** | The round-8 "converged" claim was written BEFORE this verification run finished — it found a NEW P0 (worker claim step: plain git never consumed `GH_TOKEN`, the claim ran unauthenticated and misreported auth failures as `CLAIM_LOST`), 4 P1s (re-run blocked by own orphaned lease; construction classifier unsound both directions incl. `TsfStore<Int>(kv)` generics and `x.TsfStore(kv)` member-calls; empty patch kills the gate with `No valid patches in input`; publish runs Gradle on the patched tree with tokens) and 10 P2s incl. the template-brace desync, dynamic include()s passing unseen, `PlaceholderPlayer` evasions, bare `TODO()` evasions, lint accepting misspelled `schdule:`, telemetry crashes on malformed ledgers, the dirty-tree telemetry persist, `.opencode/` riding in the patch, and the pool-probe pre-exhaustion dead-end |
 | 10 | 50805786482 | **P0=3 P1=4 P2=6 P3=3** | My round-9 fixes introduced the next generation of holes: the claim step died on identity-less fresh runners (commit-tree with no git ident); the tokenless build gate shared a runner with the tokened publish (Gradle code could tamper with the publish-time scripts/hooks); the orchestrator gate's stdin-python could import a patch-planted repo-root yaml.py; the !cancelled patch export was pointless because the gate job still required success(); the telemetry seed could fail unauthenticated and the persist would overwrite history; local release via the owner=='local' shortcut collapsed the CAS mutex; the smoke bind intent lacked SERVICE_INTERFACE; classifier over/under-accepts (statement run-lambda, lazy(NONE){}, blanket ':'); usage modes fail-open; workflow_call false-rejected; report() rework floats; heartbeat exit 0; e4c shared worklog across pool probes |
-| 11 | (see below) | verification of the round-10 fix commit `ec64120` | — |
+| 11 | 50809308584 | **P0=0 P1=4 P2=11 P3=7** | P0 class cleared. New P1s: the orchestrator never excluded `.opencode/` from its merge patch (scout-harness riders published); the orchestrator had NO build verification before publishing the merge train (textual gate only — a compile-breaking merge could poison every lane's next base); the telemetry seed misread fetch rc semantics (absent branch exits 128 not 2 — fresh installs could never bootstrap); the construction classifier accepted `x == TsfStore(kv)` (the tokenizer split `==` into two `=` tokens). Plus 11 P2s incl. the run-id lease key that never contended across runs, hollow contracts gating green, typed null-host evasions, lowercase-concat placeholder evasions, uses+runs-on lint gap, lost ISO-8601 telemetry rows, hollow-graph smoke, and 7 P3s |
+| 12 | (see below) | verification of the round-11 fix commit | — |
 
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
@@ -117,9 +118,35 @@ live-probed against the real remote; real-tree calibration stable at 34
 genuine DemoCatalog debt hits with zero false positives from the new
 Placeholder/TODO rules; misspelled-trigger lint fail proven live).
 
-Round 11 is the verification pass over commit `ec64120`; its verdict and
-any further fix rounds are appended below. Convergence at 0 P0 / 0 P1 is
+Round 12 is the verification pass over the round-11 fix commit; its verdict
+and any further fix rounds are appended below. Convergence at 0 P0 / 0 P1 is
 claimed ONLY when a completed verification round's artifact says so.
+
+### Round-11 fix chain (P0/P1 with live proof)
+
+23. **Orchestrator `.opencode` riders (P1-R11)** → the merge export unstages
+    the scout harness (mirroring the worker) and both rider checks reject
+    `.github/.opencode` — a session editing the scout's model/permissions
+    frontmatter can no longer ride into the integration branch.
+24. **Orchestrator build gate (P1-R11)** → the orchestrator gains the same
+    tokenless build job the worker has: apply + riders + wiring gate +
+    `lanes.json build_command` Gradle run on a DISPOSABLE zero-token
+    runner; the tokened publish job runs on a FRESH runner and needs the
+    gate green. A compile-breaking merge can no longer poison the
+    integration base. Telemetry became its own always()-conditioned job
+    (failed gates no longer lose the cycle's sidecars; the publish job's
+    own orchestrator row ships as an artifact and folds in as a sidecar —
+    it was previously overwritten and lost EVERY cycle).
+25. **Telemetry bootstrap semantics (P1-R11)** → absent-vs-transport is
+    distinguished by `ls-remote --exit-code` (rc 2 = absent; a plain
+    `git fetch` of an absent branch exits 128, not 2 — fresh installs
+    could never bootstrap the ledger branch); hygiene's report fetch uses
+    the same semantics and treats a present-but-empty ledger as a hard
+    error.
+26. **Comparison operators (P1-R11)** → the tokenizer emits `==`, `!=`,
+    `>=`, `<=`, compound assignments and `..` as SINGLE tokens;
+    `x == TsfStore(kv)` no longer satisfies a construction binding
+    (selftested), while `t += TsfStore(kv)` remains a value context.
 
 ### Round-10 fix chain (P0/P1 with live proof, commit `ec64120`)
 
