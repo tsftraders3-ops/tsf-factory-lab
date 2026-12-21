@@ -17,6 +17,12 @@ PRUNE_TTL_DAYS="${PRUNE_TTL_DAYS:-7}"
 
 rc=0
 WIP_LIST="$(git ls-remote origin 'refs/heads/wip/*')" || { echo "::error::ls-remote failed — aborting prune (fail-closed)" >&2; exit 2; }
+# Round-12 (P3): fetch the integration ref FIRST — merged-detection
+# previously judged against a possibly-stale origin/$INTEGRATION carried by
+# whatever clone invoked the script.
+git fetch -q origin "+refs/heads/${INTEGRATION}:refs/remotes/origin/${INTEGRATION}" 2>/dev/null || {
+  echo "::warning::cannot refresh origin/${INTEGRATION} — merged-detection runs against the existing tracking ref" >&2
+}
 mapfile -t WIPS < <(printf '%s\n' "$WIP_LIST" | awk '{print $2}')
 [ ${#WIPS[@]} -eq 0 ] && WIPS=()
 echo "wip branches found: ${#WIPS[@]}"

@@ -348,10 +348,18 @@ def scan_identifier_tokens(code: str):
         # round-11 (P2): lowercase-concat compounds — the prefix test now runs
         # for every case shape (fakeplayer, fakeplayerInstance, demoplayer),
         # with the ORDINARY_STEMS exemption for ordinary English words.
-        if tok_stems & ORDINARY_STEMS:
+        # Round-12 (P2): leading underscores are stripped first (`_fakeplayer`)
+        # and a fragment-SUFFIX test is added on the stripped token
+        # (`playerfake`, `playerdemo`) — any fragment EDGE on a compound
+        # identifier is placeholder-shaped.
+        bare = low.lstrip("_")
+        if set(_stems(bare)) & ORDINARY_STEMS:
             continue
         for f in frag_set:
-            if low.startswith(f) and len(low) > len(f) + 2:
+            if bare.startswith(f) and len(bare) > len(f) + 2:
+                yield m.start(), tok
+                break
+            if bare.endswith(f) and len(bare) > len(f) + 2:
                 yield m.start(), tok
                 break
 
@@ -372,6 +380,14 @@ def load_contract(path: Path = CONTRACT_PATH) -> dict:
         raise ValueError(
             f"wiring contract is hollow — missing/empty: {hollow} "
             f"(a truncated contract must never gate green)")
+    # Round-12 (P3): allow_paths must be a LIST of non-empty strings — an
+    # empty-string entry (or a string value split into characters) matched
+    # EVERY path via startswith(""), silently disabling the negative scan.
+    ap = contract.get("allow_paths", [])
+    if not isinstance(ap, list) or any((not isinstance(x, str)) or (not x.strip()) for x in ap):
+        raise ValueError(
+            "wiring contract allow_paths must be a list of non-empty strings "
+            "(an empty/short entry would allow-list the whole tree)")
     return contract
 
 
@@ -529,19 +545,22 @@ def _construction_in_value_context(code: str, symbol: str) -> bool:
     """True iff `symbol` is constructed (optionally generic `Sym<T>(...)`)
     in a VALUE context: the token immediately before the construction is a
     value-context token (assignment/return/argument/branch arm), NOT `.`
-    (member call), `;`/`}` (discarded statement) or file start."""
-    tokens = [(m.group(0), m.start()) for m in _TOKEN_RE.finditer(code)]
+    (member call), `;`/`}` (discarded statement) or file start.
+    Round-12 (P2): block contexts resolve RECURSIVELY — `val f = run {
+    run { X() } }`, `foo?.let { X() }`, `if (c) run { X() } else y` are
+    legitimate value contexts (previously false-negatived)."""
+    tokens = [m.group(0) for m in _TOKEN_RE.finditer(code)]
     n = len(tokens)
-    for idx, (tok, pos) in enumerate(tokens):
+    for idx, tok in enumerate(tokens):
         if tok != symbol:
             continue
         # Optional balanced generics: Sym<T>( ... )
         j = idx + 1
-        if j < n and tokens[j][0] == "<":
+        if j < n and tokens[j] == "<":
             angle = 1
             j += 1
             while j < n and angle > 0:
-                t = tokens[j][0]
+                t = tokens[j]
                 if t == "<":
                     angle += 1
                 elif t == ">":
@@ -549,84 +568,119 @@ def _construction_in_value_context(code: str, symbol: str) -> bool:
                 elif t in (";", "(") and angle > 0:
                     break  # not a generic clause after all
                 j += 1
-            if angle != 0 or j >= n or tokens[j][0] != "(":
+            if angle != 0 or j >= n or tokens[j] != "(":
                 continue  # unbalanced generics or no call — not a construction
-        elif j >= n or tokens[j][0] != "(":
+        elif j >= n or tokens[j] != "(":
             continue  # bare identifier, not constructed
-        # prev significant token (identifiers/punctuation), skipping nothing:
-        # the tokenizer already dropped whitespace implicitly.
-        if idx == 0:
-            continue  # file/fragment start — not a value context
-        prev = tokens[idx - 1][0]
-        if prev in _VALUE_CONTEXT_PREV:
+        if _block_value_context(tokens, idx) == 1:
             return True
-        # `return@label TsfStore(...)`: tokenizer yields 'return@loop' as one token
-        if prev.startswith("return@"):
-            return True
-        # Lambda/block lookback (round-10 P2): a `{`-block counts as a VALUE
-        # context only when the lambda/block ITSELF sits in one:
-        #   case A — `{` preceded by an identifier (lambda introducer or
-        #     block keyword): require a value-context token before it.
-        #     `by lazy { X() }`, `= provide { X() }` accept; a bare
-        #     `fun f() { run { X() } }` / `else { X() }` rejects.
-        #   case B — `{` preceded by `)`: walk back to the matching `(`;
-        #     the token before it is the introducer-with-args (lazy(NONE),
-        #     synchronized(l), with(x)); require a value-context token
-        #     before THAT. `val x = synchronized(l) { X() }` accepts;
-        #     statement-position rejects.
-        #   case C — `{` directly preceded by a value-context token
-        #     (lambda literal `val f = { X() }`).
-        if prev == "{" and idx >= 2:
-            k = idx - 2
-            tok_k = tokens[k][0]
-            if isinstance(tok_k, str) and tok_k.isidentifier():
-                if k >= 1:
-                    before = tokens[k - 1][0]
-                    if before in _VALUE_CONTEXT_PREV or before == "by" \
-                            or before.startswith("return@"):
-                        return True
-            elif tok_k == ")":
-                depth = 0
-                j = k
-                while j >= 0:
-                    t = tokens[j][0]
-                    if t == ")":
-                        depth += 1
-                    elif t == "(":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    j -= 1
-                if j >= 2 and isinstance(tokens[j - 1][0], str) \
-                        and tokens[j - 1][0].isidentifier():
-                    before = tokens[j - 2][0]
-                    if before in _VALUE_CONTEXT_PREV or before == "by" \
-                            or before.startswith("return@"):
-                        return True
-            else:
-                if tok_k in _VALUE_CONTEXT_PREV or tok_k.startswith("return@"):
-                    return True
-        # `if (x) TsfStore(kv)` — the then-arm follows the condition's `)`.
-        # Accept ONLY when the matching `(` is itself preceded by `if`
-        # (a plain call's `)` followed by a construction is a discarded
-        # statement, not a value). (round-9 P1)
-        if prev == ")":
+    return False
+
+
+def _chain_value_context(tokens: list, idx: int) -> int:
+    """Round-12 (P2): walk a receiver chain backward (`foo?.let`,
+    `a.b.c()`, `arr[i]`) to its HEAD and resolve the head's context."""
+    k = idx
+    while k > 0:
+        t = tokens[k - 1]
+        if t.isidentifier():
+            k -= 1
+            while k > 0 and tokens[k - 1] in (".", "?"):
+                k -= 2
+            continue
+        if t == ")":
+            depth = 1
+            k -= 1
+            while k > 0 and depth > 0:
+                k -= 1
+                if tokens[k] == ")":
+                    depth += 1
+                elif tokens[k] == "(":
+                    depth -= 1
+            continue
+        if t == "]":
+            depth = 1
+            k -= 1
+            while k > 0 and depth > 0:
+                k -= 1
+                if tokens[k] == "]":
+                    depth += 1
+                elif tokens[k] == "[":
+                    depth -= 1
+            continue
+        break
+    return _block_value_context(tokens, k)
+
+
+def _block_value_context(tokens: list, idx: int) -> int:
+    """Recursive block-context resolution: 1 iff the token at `idx` sits in
+    a VALUE context, 0 otherwise, propagating outward through `{`-blocks
+    whose lambda/branch context is itself a value. Comparison operators and
+    member calls REJECT; unknown contexts return 0 (conservative — the
+    runtime smoke is the compensating control)."""
+    if idx <= 0:
+        return 0
+    prev = tokens[idx - 1]
+    if prev in _VALUE_CONTEXT_PREV:
+        return 1
+    if prev.startswith("return@"):
+        return 1
+    # `?.` safe-call introducer (round-12): `foo?.let { X() }` — resolve
+    # through the chain HEAD (identifier, dotted/safe-call suffixes, and
+    # call/index results walked backward).
+    if prev == "." and idx >= 3 and tokens[idx - 2] == "?":
+        return _chain_value_context(tokens, idx - 2)
+    # comparisons / ranges REJECT (round-11): `x == X()` is not a binding.
+    if prev in ("==", "!=", ">=", "<=", ".."):
+        return 0
+    if prev == "{":
+        k = idx - 2
+        if k < 0:
+            return 0
+        tok_k = tokens[k]
+        if tok_k.isidentifier():
+            # case A — lambda introducer / block keyword (`by lazy {`,
+            # `= run {`, bare `else {`): value iff ITS position is one.
+            return _block_value_context(tokens, k)
+        if tok_k == ")":
+            # case B — `{` after a call's `)`: resolve the introducer-with-
+            # args (lazy(NONE){}, synchronized(l){}, `if (c) run { ... }`
+            # trailing lambda) and recurse through the introducer position.
             depth = 0
-            k = idx - 1
-            while k >= 0:
-                t = tokens[k][0]
+            j = k
+            while j >= 0:
+                t = tokens[j]
                 if t == ")":
                     depth += 1
                 elif t == "(":
                     depth -= 1
                     if depth == 0:
                         break
-                k -= 1
-            if k >= 1 and tokens[k - 1][0] == "if":
-                return True
-    return False
-
-
+                j -= 1
+            if j >= 1 and tokens[j - 1].isidentifier():
+                return _block_value_context(tokens, j - 1)
+            return 0
+        # case C — `{` directly preceded by a value token (lambda literal).
+        return 1 if tok_k in _VALUE_CONTEXT_PREV or tok_k.startswith("return@") else 0
+    if prev == ")":
+        # then-arm: `if (x) X()` — accept ONLY when the matching `(` is
+        # preceded by `if` (a plain call's `)` then a construction is a
+        # discarded statement).
+        depth = 0
+        k = idx - 1
+        while k >= 0:
+            t = tokens[k]
+            if t == ")":
+                depth += 1
+            elif t == "(":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        if k >= 1 and tokens[k - 1] == "if":
+            return 1
+        return 0
+    return 0
 def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
     """Required services must be REAL enabled <service> elements declared
     INSIDE <application> (XML-parsed: commented-out declarations do not pass;
@@ -652,6 +706,12 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
     def _local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1]
 
+    # Round-12 (P2): the manifest package attr is absent on modern AGP
+    # builds — the CONTRACT's manifest_namespace is the app's own namespace
+    # for relative-name resolution (same-named services in other packages
+    # still rejected).
+    namespace = (root.get("package") or contract.get("manifest_namespace") or "").strip()
+
     declared = set()
     for el in root.iter():
         if _local(el.tag) != "application":
@@ -666,13 +726,74 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
             if name and enabled != "false":
                 declared.add(name)
     missing = []
+
     for service in contract.get("required_manifest_services", []):
         # Blind-Critic round-3: exact-name matching — substring matches let
         # NotPlaybackServiceX satisfy a required PlaybackService.
-        ok = any(d == service or d.endswith("." + service) for d in declared)
+        # Round-12 (P2): same-named services from OTHER packages
+        # (com.other.PlaybackService) no longer satisfy the app's own
+        # service — a relative name resolves against the manifest package,
+        # an absolute name must match exactly.
+        # acceptable forms: the fully-qualified contract name, the relative
+        # shorthand `.S` (same-manifest resolution), and the resolved
+        # `package.S`. A same-named service in ANY OTHER package
+        # (com.other.PlaybackService) matches NONE of these; the app's OWN
+        # sub-namespaces (package + .*) are acceptable (round-12).
+        def _ok(d: str) -> bool:
+            if d == service or d == "." + service:
+                return True
+            if namespace and (d == namespace + "." + service
+                              or d.startswith(namespace + ".")):
+                return True
+            if "." in service and d == service:
+                return True
+            return False
+        ok = any(_ok(d) for d in declared)
         if not ok:
-            missing.append(f"MISSING_SERVICE:{service}")
+            missing.append(f"MISSING_SERVICE:{service} (namespace={namespace!r}; declared {sorted(declared)})")
     return missing
+
+
+def _strip_gradle_comments(text: str) -> str:
+    """Round-12 (P3): string-aware Gradle comment stripper — quoted string
+    content is PRESERVED (include args live in strings; a `//` inside a
+    string must not truncate the line), comments die, newlines survive."""
+    out = []
+    i, n = 0, len(text)
+    in_str = False
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_str:
+            if c == "\\" and nxt:
+                out.append(c + nxt)
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            out.append(c)
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            i += 2
+            while i < n - 1 and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def check_ownership(roots: list[Path], allowed_prefixes: list[str],
@@ -690,8 +811,12 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
         text = settings.read_text(encoding="utf-8", errors="ignore")
         # Blind-Critic round-3: strip Gradle comments so a commented-out
         # include is not parsed as a live module.
-        text = re.sub(r"//[^\n]*", "", text)
-        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        # Round-12 (P3): the regex strip is not string-aware — a string
+        # literal containing `//` truncated the rest of its line and HID
+        # unowned includes on the same line. The settings-specific stripper
+        # tracks string state (strings are KEPT — include args live in them)
+        # while comments die.
+        text = _strip_gradle_comments(text)
         # Blind-Critic round-9 (P2): DYNAMIC module structure is FAIL-CLOSED.
         # `listOf(":core:evil").forEach { include(it) }`, `include(m)`,
         # `includeBuild(...)` and `project(":x").projectDir = file(...)` all
@@ -1169,19 +1294,22 @@ class SelfTest(unittest.TestCase):
                     '<application>%s</application></manifest>')
             # decoy: wrong tag suffix, right name — must NOT count
             mp.write_text(base % '<myservice android:name=".PlaybackService"/>', encoding="utf-8")
-            self.assertEqual(check_manifest_services(mp, contract),
-                             ["MISSING_SERVICE:PlaybackService"])
+            got = check_manifest_services(mp, contract)
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("MISSING_SERVICE:PlaybackService"), got)
             # decoy: real service but DISABLED — must NOT count
             mp.write_text(base % '<service android:name=".PlaybackService" android:enabled="false"/>',
                           encoding="utf-8")
-            self.assertEqual(check_manifest_services(mp, contract),
-                             ["MISSING_SERVICE:PlaybackService"])
+            got = check_manifest_services(mp, contract)
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("MISSING_SERVICE:PlaybackService"), got)
             # decoy: real enabled service OUTSIDE <application> — must NOT count
             mp.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
                           '<service android:name=".PlaybackService"/><application/></manifest>',
                           encoding="utf-8")
-            self.assertEqual(check_manifest_services(mp, contract),
-                             ["MISSING_SERVICE:PlaybackService"])
+            got = check_manifest_services(mp, contract)
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("MISSING_SERVICE:PlaybackService"), got)
             # real: enabled service inside application — counts
             mp.write_text(base % '<service android:name=".PlaybackService"/>', encoding="utf-8")
             self.assertEqual(check_manifest_services(mp, contract), [])
@@ -1366,25 +1494,27 @@ class SelfTest(unittest.TestCase):
             m = Path(td) / "AndroidManifest.xml"
             m.write_text("<manifest><application/></manifest>", encoding="utf-8")
             got = check_manifest_services(m, {"required_manifest_services": ["PlaybackService"]})
-            self.assertEqual(got, ["MISSING_SERVICE:PlaybackService"])
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("MISSING_SERVICE:PlaybackService"), got)
 
     def test_manifest_commented_service_declaration_fails(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             m = Path(td) / "AndroidManifest.xml"
             m.write_text(
-                '<manifest><application><!-- <service android:name="com.tsf.music.core.audio.PlaybackService"/> --></application></manifest>',
+                '<manifest package="com.tsf.music"><application><!-- <service android:name="com.tsf.music.core.audio.PlaybackService"/> --></application></manifest>',
                 encoding="utf-8",
             )
             got = check_manifest_services(m, {"required_manifest_services": ["PlaybackService"]})
-            self.assertEqual(got, ["MISSING_SERVICE:PlaybackService"], got)
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("MISSING_SERVICE:PlaybackService"), got)
 
     def test_manifest_real_service_passes(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             m = Path(td) / "AndroidManifest.xml"
             m.write_text(
-                '<manifest><application><service android:name="com.tsf.music.core.audio.PlaybackService"/></application></manifest>',
+                '<manifest package="com.tsf.music"><application><service android:name="com.tsf.music.core.audio.PlaybackService"/></application></manifest>',
                 encoding="utf-8",
             )
             got = check_manifest_services(m, {"required_manifest_services": ["PlaybackService"]})

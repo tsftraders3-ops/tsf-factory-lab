@@ -44,6 +44,7 @@ KNOWN_TRIGGERS = {
     "check_suite", "discussion", "discussion_comment", "label",
     "milestone", "project", "projects_v2_item", "registry_package",
     "merge_group", "merge_queue", "workflow_call", "gollum", "member",
+    "branch_protection_rule",
     "team", "org_block", "project_card", "project_column",
     "repository_vulnerability_alert", "security_and_analysis",
 }
@@ -99,8 +100,13 @@ if terr:
     sys.exit(1)
 # round-9: `schedule:` must be a LIST of {cron: ...} entries — a string or
 # dict-shaped schedule silently validated zero crons before.
+# Round-12 (P2): the list must also be NON-EMPTY with at least one cron —
+# `schedule: []` lints green with zero crons while GitHub never fires it.
 if "schedule" in triggers and not isinstance(triggers["schedule"], list):
     print(f"LINT-FAIL {path}: schedule trigger must be a list of cron entries, got {type(triggers['schedule']).__name__}")
+    sys.exit(1)
+if "schedule" in triggers and isinstance(triggers["schedule"], list) and not triggers["schedule"]:
+    print(f"LINT-FAIL {path}: schedule trigger is an EMPTY list (zero crons — GitHub never fires it; the silent-dead-trigger class)")
     sys.exit(1)
 jobs = doc.get("jobs")
 if not isinstance(jobs, dict) or not jobs:

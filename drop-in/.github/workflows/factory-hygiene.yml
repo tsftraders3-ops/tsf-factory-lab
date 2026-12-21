@@ -79,7 +79,14 @@ jobs:
         run: |
           set +e
           missing=0
-          REGISTERED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq '.workflows[].path')"
+          # Round-12 (P3): a failed gh api left REGISTERED empty — every
+          # expected workflow was reported missing and issue-filing was
+          # attempted against the same failing API. The probe now fails the
+          # step on transport errors BEFORE any phantom-missing diagnosis.
+          if ! REGISTERED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq '.workflows[].path')"; then
+            echo "::error::heartbeat cannot read the workflow registry (gh api transport failure) — NO P0 diagnosis is trustworthy" >&2
+            exit 1
+          fi
           for wf in $EXPECTED; do
             if printf '%s\n' "$REGISTERED" | grep -q "^${wf}$"; then
               echo "HEARTBEAT-OK ${wf}"
@@ -130,10 +137,19 @@ jobs:
           # ls-remote FIRST: rc 2 = genuinely absent (OK), other = transport
           # failure (this step FAILS); a PRESENT branch with a missing ledger
           # path is likewise a hard error.
-          git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1
-          LSRC=$?
+          # Round-12 (P1): same bash -e trap as the orchestrator seed — probe
+          # inside a condition so an absent branch (rc 2) does not kill the
+          # step before the rc is captured.
+          if git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1; then
+            LSRC=0
+          else
+            LSRC=$?
+          fi
           if [ "$LSRC" -eq 0 ]; then
-            if ! git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry; then
+            AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+            # Round-12 (P3): token via env-config, not argv (/proc visibility).
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
+            if ! git fetch -q origin telemetry; then
               echo "::error::telemetry branch exists but the fetch failed (transport) — refusing to report on an unknown ledger" >&2
               exit 1
             fi

@@ -95,15 +95,18 @@ class SmokeStartupTest {
         // stub/null providers (the #34-class hollow-app bug) stays green if
         // only the holder is checked. Every declared field of the resolved
         // graph must be non-null: a null-provider graph fails HERE.
+        // Round-12 (P2): a reflective-access FAILURE on a field counts as a
+        // hollow field (the runCatching previously swallowed it silently),
+
         val hollow = mutableListOf<String>()
         for (f in g!!.javaClass.declaredFields) {
             runCatching {
                 f.isAccessible = true
                 if (f.get(g) == null) hollow.add(f.name)
-            }
+            }.onFailure { hollow.add("${f.name} (reflective access failed: ${it.javaClass.simpleName})") }
         }
         assertTrue(
-            "TsfAudioGraph fields must not be null (hollow graph: ${hollow.joinToString()})",
+            "TsfAudioGraph fields must not be null/inaccessible (hollow graph: ${hollow.joinToString()})",
             hollow.isEmpty(),
         )
     }
@@ -149,6 +152,13 @@ class SmokeStartupTest {
                 latch.await(10, java.util.concurrent.TimeUnit.SECONDS),
             )
             assertNotNull("a real binder must be delivered on connect", gotBinder)
+            // Round-12 (P2): a non-null binder that is not an android.os.Binder must fail — a stub onBind returning
+            // a dummy object passes a non-null check while proving nothing about the media session.
+            assertTrue(
+                "the delivered binder must be a real android.os.Binder for the SERVICE_INTERFACE action " +
+                    "(was ${gotBinder?.javaClass?.name})",
+                gotBinder is android.os.Binder,
+            )
         } finally {
             runCatching { context.unbindService(connection) }
         }

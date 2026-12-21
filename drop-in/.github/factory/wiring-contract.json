@@ -85,5 +85,7 @@
   "forbidden_raw_patterns": [
     "TODO\\s*\\(\\s*\\\"wire"
   ],
-  "_pattern_note": "Round-11 (P2): null-host patterns allow an optional type annotation (val journeyHost: Host? = null / fun f(journeyHost: Host? = null)) \u2014 the old name=value-only shapes missed the typed forms."
+  "_pattern_note": "Round-11 (P2): null-host patterns allow an optional type annotation (val journeyHost: Host? = null / fun f(journeyHost: Host? = null)) \u2014 the old name=value-only shapes missed the typed forms.",
+  "manifest_namespace": "com.tsf.music",
+  "_manifest_namespace_note": "Round-12 (P2): the app's own namespace for service-name resolution \u2014 the real manifest declares no package= attribute (AGP namespace lives in Gradle); a same-named service in ANY OTHER package must not satisfy a required binding."
 }

@@ -194,7 +194,7 @@ jobs:
           BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
           MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
           JITTER_MAX_SECONDS: '300'
-          SOE_MAX_INFLIGHT: '16'
+          SOE_MAX_INFLIGHT: '8'
         run: |
           bash .github/scripts/workflow_lint.sh
           # round-11 (P2): recorded as the job output BEFORE the engine call —
@@ -312,10 +312,14 @@ jobs:
           # auto-imported by the interpreter itself.
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          # or sitecustomize/ directory shadows imports exactly like the
+          # single-file forms (for any later non-isolated python invocation).
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
-            printf '%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_AUTO"
+            printf '%s\n%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_PKG" "$SHADOW_AUTO"
             exit 1
           fi
 
@@ -329,6 +333,15 @@ jobs:
           CMD="$(python3 -I -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
           echo "tokenless gate: ${CMD}"
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
+
+      - name: Release the lease if the gate failed (idempotent hygiene)
+        # Round-12 (P2): a gate failure orphaned the stable lane-<role>
+        # lease for the full 220-min TTL, blocking the next same-lane
+        # run (CLAIM_LOST held). The gate job has NO tokens — the release
+        # runs in the publish job below on failure too; this step is a
+        # no-op placeholder for a tokenless hint log only.
+        if: ${{ failure() }}
+        run: echo "::notice::gate failed — the publish job's failure step releases the lane lease"
 
   publish:
     needs: [session, gate]
@@ -387,8 +400,12 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          # or sitecustomize/ directory shadows imports exactly like the
+          # single-file forms (for any later non-isolated python invocation).
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
             exit 1
           fi
@@ -409,6 +426,22 @@ jobs:
           # Gradle execution of patch-controlled code in THIS tokened step.
           # Round-10 (P0): the engine script runs from the PRISTINE snapshot.
           bash /tmp/pristine-github/scripts/run_worker.sh --publish-only
+
+      - name: Release the lease on publish failure (fail-closed hygiene)
+        # Round-12 (P2): gate OR publish failure orphaned the lane lease
+        # for the 220-min TTL. Release it here (own-run ownership path).
+        # Covers the gate-failure case too: this job runs on !cancelled
+        # whenever the gate concluded (success or failure).
+        if: ${{ !cancelled() && needs.gate.result != 'success' || failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="${AUTH}"
+          unset AUTH
+          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID:-${{ needs.session.outputs.role_id }}}" || true
 
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()

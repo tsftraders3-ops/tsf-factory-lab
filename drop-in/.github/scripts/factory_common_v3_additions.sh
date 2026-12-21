@@ -96,13 +96,27 @@ PY
 )"
   fi
   assert_model_allowlisted "$model" || return 2
+  # Round-12 (P3): the advertised fallback is now IMPLEMENTED — a second
+  # harness file (scout-fallback.md) is written on the fallback model; the
+  # session prompt tells the primary agent to switch when the preferred
+  # scout is free-limited (zero-downgrade: hy4 stays a SUB-AGENT model).
+  local fallback
+  fallback="$(python3 - <<'PY'
+import json
+lanes = json.load(open('.github/factory/lanes.json'))
+print(lanes.get('scout_agent', {}).get('fallback_model', 'opencode/hy4-flash-free'))
+PY
+)"
   local scout_dir=".opencode/agent"
   mkdir -p "$scout_dir"
-  cat > "$scout_dir/scout.md" <<EOF
+  for which in scout scout-fallback; do
+    local m="$model"
+    [ "$which" = "scout-fallback" ] && m="$fallback"
+    cat > "$scout_dir/$which.md" <<EOF
 ---
 description: Read-only scout for parallel bulk file reads, symbol mapping, and test-output verification. Delegated bulk reading saves the primary agent's context budget for real engineering.
 mode: subagent
-model: $model
+model: $m
 permissions:
   - action: edit
     resource: "*"
@@ -119,7 +133,8 @@ return a compact factual digest per file (key numbers, names, and the exact
 lines that matter). You never edit files. You never run commands. You report
 facts only, no opinions.
 EOF
-  echo "scout sub-agent harness written: $scout_dir/scout.md (model=$model)"
+  done
+  echo "scout sub-agent harness written: $scout_dir/scout.md (model=$model) + $scout_dir/scout-fallback.md (model=$fallback)"
 }
 
 # ---------------------------------------------------------------------------

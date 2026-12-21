@@ -60,6 +60,10 @@ jobs:
     timeout-minutes: 165
     outputs:
       merge_base_sha: ${{ steps.base.outputs.base_sha }}
+      # Round-12 (P2): mirrors the worker guard — a pre-session hard stop
+      # (lint/model-assert) must not flow an unpatched tree through the
+      # gate into the tokened publish.
+      session_started: ${{ steps.session.outputs.session_started }}
     steps:
       - name: Checkout native integration branch (disposable, no persisted creds)
         uses: actions/checkout@v4
@@ -110,6 +114,7 @@ jobs:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
       - name: Merge train + OpenCode session (UNTRUSTED — no tokens in env)
+        id: session
         # Engine contract: run_orchestrator.sh in MERGE_PHASE merges the train,
         # runs the OpenCode session, and leaves the MERGED tree + merge-base
         # SHA in the worktree; it does NOT publish (PUBLISH_PHASE never runs
@@ -126,6 +131,9 @@ jobs:
           MERGE_PHASE: '1'
         run: |
           bash .github/scripts/workflow_lint.sh
+          # round-12 (P2): recorded BEFORE the engine call — pre-session hard
+          # stops leave it unset and the gate refuses to publish an empty cycle.
+          echo "session_started=1" >> "$GITHUB_OUTPUT"
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_orchestrator.sh
 
       - name: Export merge-train patch + base (DATA only)
@@ -164,7 +172,7 @@ jobs:
     # runs TOKENLESSLY on its own disposable runner (mirroring the worker's
     # gate job), and the publish job below needs it green.
     needs: merge
-    if: ${{ !cancelled() && needs.merge.outputs.MERGE_BASE_SHA != '' }}
+    if: ${{ !cancelled() && needs.merge.outputs.MERGE_BASE_SHA != '' && needs.merge.outputs.session_started == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -231,8 +239,10 @@ jobs:
           # the worker gate).
           RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+          # Round-12 (P2): package-form shadow modules (yaml/__init__.py, sitecustomize/).
+          SHADOW_PKG="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected before publish"
             printf '%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_AUTO"
             exit 1
@@ -262,7 +272,7 @@ jobs:
 
   publish:
     needs: [merge, gate]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.merge.outputs.MERGE_BASE_SHA != '' }}
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.merge.outputs.MERGE_BASE_SHA != '' && needs.merge.outputs.session_started == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -310,8 +320,9 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_AUTO="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+          SHADOW_PKG="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_AUTO="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected at publish"
             exit 1
           fi
@@ -386,10 +397,21 @@ jobs:
           # --exit-code convention) — so the round-10 rc check treated every
           # fresh install as a transport failure and never bootstrapped.
           # Absent-vs-transport is now distinguished by ls-remote FIRST.
-          git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1
-          LSRC=$?
+          # Round-12 (P1): GitHub's default run shell is `bash -eo pipefail`
+          # (our `set -uo pipefail` does NOT clear -e) — a bare failing
+          # ls-remote exited the step BEFORE the rc capture, so an absent
+          # telemetry branch killed the seed on every fresh install. The
+          # probe runs inside a condition now.
+          if git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1; then
+            LSRC=0
+          else
+            LSRC=$?
+          fi
           if [ "$LSRC" -eq 0 ]; then
-            if ! git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry; then
+            AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+            # Round-12 (P3): token via env-config, not argv (/proc visibility).
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
+            if ! git fetch -q origin telemetry; then
               echo "::error::telemetry seed fetch transport failure (branch exists, fetch failed) — refusing to fold against an unknown ledger state" >&2
               exit 1
             fi
@@ -410,6 +432,13 @@ jobs:
           # cross-run sidecar download (gh --pattern is the glob flag)
           for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
             gh run download "$run" --pattern "worker-telemetry-*" --dir "/tmp/telemetry-in/run-$run" 2>/dev/null || true
+          done
+          # Round-12 (P2): recent orchestrator-ledger artifacts too — a failed
+          # telemetry push previously lost the orchestrator's own row FOREVER
+          # (no later cycle ever re-downloaded it). The last 10 orchestrator
+          # runs' ledger artifacts re-fold with dedup.
+          for run in $(gh run list --workflow opencode-orchestrator-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
+            gh run download "$run" --pattern "orchestrator-ledger-*" --dir "/tmp/telemetry-in/orch-$run" 2>/dev/null || true
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no sidecars found in the last 10 worker runs (and no orchestrator row this cycle)'
@@ -439,7 +468,9 @@ jobs:
           # now FAIL LOUDLY.
           git reset -q --hard "${MERGE_BASE_SHA:-HEAD}" || { echo '::error::telemetry persist: hard reset failed' >&2; exit 1; }
           git clean -qfd 2>/dev/null || true
-          git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || true
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
+          git fetch -q origin telemetry 2>/dev/null || true
           git config user.name "tsf-opencode-bot" || true
           git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
@@ -462,7 +493,7 @@ jobs:
             exit 0
           fi
           git commit -q -m "telemetry: fold cycle ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT:-0} ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
-          if git -c "http.extraheader=Authorization: token ${GH_TOKEN}" push origin HEAD:refs/heads/telemetry 2>/dev/null; then
+          if git push origin HEAD:refs/heads/telemetry 2>/dev/null; then
             echo "ledger persisted to refs/heads/telemetry ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
           else
             echo '::warning::telemetry push failed — rows remain in the run artifact; NEXT cycle re-folds (deduped) and retries'

@@ -31,7 +31,8 @@ just reading code.
 | 9 | 50767581422 | **P0=1 P1=4 P2=10 P3=4** | The round-8 "converged" claim was written BEFORE this verification run finished — it found a NEW P0 (worker claim step: plain git never consumed `GH_TOKEN`, the claim ran unauthenticated and misreported auth failures as `CLAIM_LOST`), 4 P1s (re-run blocked by own orphaned lease; construction classifier unsound both directions incl. `TsfStore<Int>(kv)` generics and `x.TsfStore(kv)` member-calls; empty patch kills the gate with `No valid patches in input`; publish runs Gradle on the patched tree with tokens) and 10 P2s incl. the template-brace desync, dynamic include()s passing unseen, `PlaceholderPlayer` evasions, bare `TODO()` evasions, lint accepting misspelled `schdule:`, telemetry crashes on malformed ledgers, the dirty-tree telemetry persist, `.opencode/` riding in the patch, and the pool-probe pre-exhaustion dead-end |
 | 10 | 50805786482 | **P0=3 P1=4 P2=6 P3=3** | My round-9 fixes introduced the next generation of holes: the claim step died on identity-less fresh runners (commit-tree with no git ident); the tokenless build gate shared a runner with the tokened publish (Gradle code could tamper with the publish-time scripts/hooks); the orchestrator gate's stdin-python could import a patch-planted repo-root yaml.py; the !cancelled patch export was pointless because the gate job still required success(); the telemetry seed could fail unauthenticated and the persist would overwrite history; local release via the owner=='local' shortcut collapsed the CAS mutex; the smoke bind intent lacked SERVICE_INTERFACE; classifier over/under-accepts (statement run-lambda, lazy(NONE){}, blanket ':'); usage modes fail-open; workflow_call false-rejected; report() rework floats; heartbeat exit 0; e4c shared worklog across pool probes |
 | 11 | 50809308584 | **P0=0 P1=4 P2=11 P3=7** | P0 class cleared. New P1s: the orchestrator never excluded `.opencode/` from its merge patch (scout-harness riders published); the orchestrator had NO build verification before publishing the merge train (textual gate only — a compile-breaking merge could poison every lane's next base); the telemetry seed misread fetch rc semantics (absent branch exits 128 not 2 — fresh installs could never bootstrap); the construction classifier accepted `x == TsfStore(kv)` (the tokenizer split `==` into two `=` tokens). Plus 11 P2s incl. the run-id lease key that never contended across runs, hollow contracts gating green, typed null-host evasions, lowercase-concat placeholder evasions, uses+runs-on lint gap, lost ISO-8601 telemetry rows, hollow-graph smoke, and 7 P3s |
-| 12 | (see below) | verification of the round-11 fix commit | — |
+| 12 | 50812805578 | **P0=0 P1=1 P2=14 P3=11** | P0 stayed clear; ONE P1 left — my own round-11 ls-remote probe died under GitHub's default `bash -eo pipefail` shell (a failing absent-branch probe exited the step before the rc capture, so fresh installs could never bootstrap telemetry). 14 P2s incl. the classifier rejecting `foo?.let{}`/nested-`run`/trailing-lambda value contexts, placeholder suffix/underscore evasions (playerfake/_fakeplayer), wrong-package service satisfaction, epoch-mis-sorted timestamps + missing-metric dilution, package-form shadow modules (yaml/__init__.py), orchestrator missing the worker's session_started guard + build gate lease orphaning, e4c parser-failure masking, empty `schedule: []` linting green |
+| 13 | (see below) | verification of the round-12 fix commit | — |
 
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
@@ -118,9 +119,48 @@ live-probed against the real remote; real-tree calibration stable at 34
 genuine DemoCatalog debt hits with zero false positives from the new
 Placeholder/TODO rules; misspelled-trigger lint fail proven live).
 
-Round 12 is the verification pass over the round-11 fix commit; its verdict
+Round 13 is the verification pass over the round-12 fix commit; its verdict
 and any further fix rounds are appended below. Convergence at 0 P0 / 0 P1 is
 claimed ONLY when a completed verification round's artifact says so.
+
+### Round-12 fix chain (the P1 + headline P2s)
+
+27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
+    inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the
+    orchestrator seed and the hygiene report — a rc-2 absent branch no
+    longer kills the step before the rc is captured (fresh installs
+    bootstrap again).
+28. **Recursive block contexts (P2-R12)** → `val x = foo?.let { X() }`
+    (safe-call chain-head resolution), `val f = run { run { X() } }`
+    (recursive block propagation), and `if (c) run { X() } else y`
+    (trailing-lambda after `)`) now all qualify — each probed live;
+    comparison operators still reject.
+29. **Placeholder edges (P2-R12)** → leading underscores stripped and
+    fragment-SUFFIX compounds (`playerfake`, `playerdemo`, `_fakeplayer`)
+    flagged; ordinary English still exempt.
+30. **Service namespaces (P2-R12)** → the contract declares
+    `manifest_namespace`; relative names resolve against it —
+    `com.other.PlaybackService` no longer satisfies the required
+    `PlaybackService` (the real tree: manifest has no package= attribute;
+    its own `com.tsf.music.*` namespace resolves correctly).
+31. **Honest telemetry (P2-R12)** → rows sorted/filtered by canonical
+    epoch (mixed offsets, naive-as-UTC); rows MISSING a metric are excluded
+    from its series (no 0.0 dilution); recent `orchestrator-ledger-*`
+    artifacts re-fold (a failed push no longer loses the orchestrator's own
+    row forever).
+32. **Package-form shadow modules (P2-R12)** → depth-1 `__init__.py`
+    packages and `sitecustomize/`/`usercustomize/` DIRECTORY forms join
+    the rider rejections in both workflows.
+33. **Orchestrator session_started + gate lease hygiene (P2-R12)** → the
+    orchestrator mirrors the worker's pre-session hard-stop guard; the
+    worker's publish job releases the stable lane lease when the gate or
+    publish fails (220-min-TTL orphans closed); the SOE ceiling drops to
+    the E4c-measured viable concurrency (8).
+34. **e4c honesty (P2-R12)** → parse failures are a DISTINCT parse_failed
+    status (no clean zero-event masquerade); throughput counts only
+    canonical M000–M079 IDs; `schedule: []` fails lint; the heartbeat
+    fails on a gh-api transport error instead of diagnosing every workflow
+    as phantom-missing.
 
 ### Round-11 fix chain (P0/P1 with live proof)
 

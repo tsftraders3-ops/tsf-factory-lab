@@ -73,7 +73,11 @@ emit() { # emit <kind> <status> <extra-json-fragment>
 }
 
 parse_session() { # parse_session <jsonl> -> metrics json (single line)
-  python3 "$(dirname "$0")/e4c_parse.py" "$1" 2>/dev/null || echo '{"events":0}'
+  # Round-12 (P2): parser failure is a DISTINCT status — the silent
+  # '{"events":0}' fallback made a crashed parser look like a clean
+  # zero-event session (free_limit=0, pool reports no_death).
+  python3 "$(dirname "$0")/e4c_parse.py" "$1" 2>/dev/null \
+    || echo '{"events":0,"parse_failed":true}'
 }
 
 field() { # field <metrics-json> <pyexpr-on-d> -> value
@@ -217,7 +221,9 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # throughput evidence: how many UNIQUE specs got digested
     # (Blind-Critic round-9 P3: plain grep -c counted REPEATS — a model
     # re-writing 'done M000' inflated the evidence without bound.)
-    ENTRIES="$(grep -o '^done M[0-9]*' bench/worklog/PROGRESS.md 2>/dev/null | sort -u | wc -l)"; ENTRIES="${ENTRIES:-0}"
+    # Round-12 (P2): canonical ID matching — the old ^done M[0-9]* accepted
+    # fabricated non-canonical IDs (done M999) beyond the M000-M079 corpus.
+    ENTRIES="$(grep -E -o '^done M0[0-7][0-9]$' bench/worklog/PROGRESS.md 2>/dev/null | sort -u | wc -l)"; ENTRIES="${ENTRIES:-0}"
     ENTRIES=$(( ENTRIES - BASE_ENTRIES ))
     emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
     echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
@@ -239,6 +245,11 @@ if [ "$VARIANT" = "pool" ]; then
     echo "POOL: entering probes after PRE-EXHAUSTION (primary=$MODEL dead at start)"
   else
     M="$(parse_session "$DIR/session.jsonl")"
+    PF="$(field "$M" "1 if d.get('parse_failed') else 0")"; PF="${PF:-0}"
+    if [ "$PF" = "1" ]; then
+      echo "POOL: primary session metrics UNPARSEABLE (parse_failed) — the death cause is unknown; still probing the switch pool (recorded as parse_failed)"
+      emit pool parse_failed "\"primary\":\"$MODEL\""
+    fi
     FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
   fi
   if [ "$FL" = "1" ]; then

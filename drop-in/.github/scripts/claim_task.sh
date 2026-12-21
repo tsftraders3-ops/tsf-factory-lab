@@ -27,6 +27,12 @@ set -uo pipefail
 LEASE_PREFIX="refs/factory/leases"
 LOCAL_PREFIX="refs/factory-lease-local"
 TTL_MINUTES="${CLAIM_TTL_MINUTES:-220}"
+# Round-12 (P3): a non-numeric TTL made the age comparison silently false —
+# every lease held forever, sweeps never reclaiming anything.
+case "$TTL_MINUTES" in ''|*[!0-9]*|0)
+  echo "usage: CLAIM_TTL_MINUTES must be a positive integer (got '$TTL_MINUTES')" >&2
+  exit 2 ;;
+esac
 
 cmd="${1:-}"
 task="${2:-}"
@@ -280,7 +286,15 @@ do_sweep() {
     age="$(lease_age_minutes "$task")"
     sha="$(lease_sha "$task")"
     if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
-      unreadable=$((unreadable+1)); continue  # never delete what we cannot read
+      # Round-12 (P3): an unreadable lease FAILS the sweep unless it is
+      # genuinely gone — re-probe with ls-remote so a persistent read failure
+      # cannot masquerade as a green "sweep complete" (only the
+      # deleted-between-list-and-fetch race is benign).
+      if git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
+        echo "::warning::sweep: lease $task UNREADABLE but still present — counted as a failure" >&2
+        failed=$((failed+1))
+      fi
+      unreadable=$((unreadable+1)); continue
     fi
     if [ "$age" -gt "$TTL_MINUTES" ]; then
       # Round-11 (P3): delete failures are COUNTED and fail the sweep —

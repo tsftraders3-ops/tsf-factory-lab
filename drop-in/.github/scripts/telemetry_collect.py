@@ -145,6 +145,25 @@ def fold(dirpath: str, dedup: bool = True) -> int:
     return n
 
 
+def _row_epoch(r: dict) -> float:
+    """Round-12 (P2): one canonical epoch per row — naive ISO strings are
+    read as UTC (timegm), mixed offsets/fractional forms are parsed by
+    fromisoformat. String-sorting `ts` ordered +02:00 rows AFTER later Z
+    rows and corrupted every trend/streak."""
+    import calendar, datetime
+    raw = r.get("ts", "")
+    try:
+        return calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError):
+        try:
+            dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return calendar.timegm(dt.timetuple())
+            return dt.timestamp()
+        except (ValueError, TypeError):
+            return 0.0
+
+
 def _load_rows(days: int) -> list[dict]:
     if not LEDGER.exists():
         return []
@@ -159,20 +178,7 @@ def _load_rows(days: int) -> list[dict]:
             continue
         rows.append(row)
     def _ts(r):
-        import calendar, datetime
-        # Round-11 (P2): ISO-8601 variants (offsets, fractional seconds —
-        # Python isoformat()) previously fell to epoch 0 and the row was
-        # silently DROPPED from every window/alarm. fromisoformat handles
-        # them; the legacy strptime stays as the fast path.
-        raw = r.get("ts", "1970-01-01T00:00:00Z")
-        try:
-            return calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%SZ"))
-        except (ValueError, TypeError):
-            try:
-                dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-                return dt.timestamp() if dt.tzinfo else dt.timestamp()
-            except (ValueError, TypeError):
-                return 0.0
+        return _row_epoch(r)
     return [r for r in rows if _ts(r) >= cutoff]
 
 
@@ -197,7 +203,10 @@ def per_model_verdict(rows: list[dict]) -> list[dict]:
             by_model.setdefault(str(m), []).append(r)
     out = []
     for model, mrows in sorted(by_model.items()):
-        rework = [x for x in (_safe_float(r.get("rework_cost_min", 0.0)) for r in mrows)
+        # Round-12 (P2): rows MISSING rework_cost_min are excluded — a
+        # defaulted 0.0 diluted the median under the alarm threshold.
+        rework = [x for x in (_safe_float(r.get("rework_cost_min")) for r in mrows
+                              if "rework_cost_min" in r)
                   if x is not None]
         effs = [x for x in (_safe_float(r.get("invariant_delta_per_100k_tokens")) for r in mrows)
                 if x is not None]
@@ -220,14 +229,16 @@ def report(days: int = 7) -> int:
             return float(r.get(k, d))
         except (TypeError, ValueError):
             return d
-    qs = sorted(_num(r, "queue_wait_s") for r in rows)
+    # Round-12 (P2): rows MISSING queue_wait_s are EXCLUDED from the
+    # series (a defaulted 0.0 dragged p50 under the alarm threshold).
+    qs = sorted(r["queue_wait_s"] for r in rows if isinstance(r.get("queue_wait_s"), (int, float)))
     rl = sum(1 for r in rows if r.get("rate_limited")) / len(rows)
     mc = sum(1 for r in rows if r.get("conflicts")) / len(rows)
     # smoke flake streak: consecutive smoke-carrying rows (newest first)
     # with smoke != "pass" — smoke-less rows (orchestrator/non-smoke roles)
     # are SKIPPED so they cannot reset the streak.
     streak = 0
-    for r in sorted(rows, key=lambda r: r.get("ts", ""), reverse=True):
+    for r in sorted(rows, key=_row_epoch, reverse=True):
         if r.get("smoke") is None:
             continue
         if r.get("smoke") != "pass":
@@ -235,7 +246,7 @@ def report(days: int = 7) -> int:
         else:
             break
     # app_verified trend: latest non-null value vs the first in the window
-    av_series = [r.get("app_verified") for r in sorted(rows, key=lambda r: r.get("ts", ""))
+    av_series = [r.get("app_verified") for r in sorted(rows, key=_row_epoch)
                  if isinstance(r.get("app_verified"), (int, float))]
     av_delta = (av_series[-1] - av_series[0]) if len(av_series) >= 2 else None
     # Blind-Critic round-9 (P3): statistics.median, not the upper-median
