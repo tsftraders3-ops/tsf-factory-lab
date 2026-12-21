@@ -109,6 +109,11 @@ def parse(path: str) -> dict:
     text_blob = "\n".join(texts)
     return {
         "events": len(events),
+        # Round-13 (P2): a REAL opencode session always emits at least one
+        # event — zero valid events means the file is empty, truncated, or
+        # all-malformed: a parser/session failure, NEVER a clean zero-event
+        # session (which masqueraded as free_limit=0 and green evidence).
+        "parse_failed": len(events) == 0,
         "event_types": types,
         "tool_calls": tool_calls,
         "tool_calls_before_error": tool_calls_before_error,

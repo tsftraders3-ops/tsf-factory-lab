@@ -75,6 +75,13 @@ lease_age_minutes() { # lease_age_minutes <task> -> "<age>" or "UNKNOWN"
   local task="$1" sha ts
   sha="$(lease_sha "$task")"
   [ -n "$sha" ] || { echo UNKNOWN; return 1; }
+  age_of_sha "$sha"
+}
+age_of_sha() { # age_of_sha <sha> -> "<age>" or "UNKNOWN" (single-read: age is
+  # computed FROM the SHA the caller already captured — round-13 P3 closes
+  # the split-read race where a swapped local mirror paired a stale age
+  # with a fresh lease's SHA and expected-value-deleted the fresh lease.)
+  local sha="$1" ts
   ts="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo UNKNOWN; return 1; }
   [ -n "$ts" ] || { echo UNKNOWN; return 1; }
   echo $(( ( $(date +%s) - ts ) / 60 ))
@@ -290,8 +297,15 @@ do_sweep() {
       # genuinely gone — re-probe with ls-remote so a persistent read failure
       # cannot masquerade as a green "sweep complete" (only the
       # deleted-between-list-and-fetch race is benign).
-      if git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
-        echo "::warning::sweep: lease $task UNREADABLE but still present — counted as a failure" >&2
+      # Round-13 (P2): rc 0 = present (failure), rc 2 = genuinely gone
+      # (the deleted-between-list-and-fetch race — benign), ANY OTHER rc =
+      # transport error probing a lease the listing still shows — failure.
+      git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1
+      LRC2=$?
+      if [ "$LRC2" -eq 2 ]; then
+        : # genuinely gone between listing and fetch — benign
+      else
+        echo "::warning::sweep: lease $task unreadable and still present (ls-remote rc=$LRC2) — counted as a failure" >&2
         failed=$((failed+1))
       fi
       unreadable=$((unreadable+1)); continue

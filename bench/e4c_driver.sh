@@ -218,6 +218,15 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     S_T1="$(date +%s)"
     echo "SESSION_END variant=$VARIANT rc=$RC wall_s=$(( S_T1 - S_T0 ))"
     session_summary_row "$DIR/session.jsonl" "$VARIANT" ""
+    # Round-13 (P2): a zero-event/unparseable session or a timeout (rc 124)
+    # is a FAILED leg — the evidence row is emitted, then the JOB goes red
+    # (the zero-evidence-green class).
+    MCHK="$(parse_session "$DIR/session.jsonl")"
+    PFCHK="$(field "$MCHK" "1 if d.get('parse_failed') else 0")"; PFCHK="${PFCHK:-0}"
+    if [ "$PFCHK" = "1" ] || [ "$RC" = "124" ]; then
+      echo "SESSION_FAILED variant=$VARIANT rc=$RC parse_failed=$PFCHK — evidence row emitted above; failing the leg"
+      exit 1
+    fi
     # throughput evidence: how many UNIQUE specs got digested
     # (Blind-Critic round-9 P3: plain grep -c counted REPEATS — a model
     # re-writing 'done M000' inflated the evidence without bound.)

@@ -388,10 +388,20 @@ def load_contract(path: Path = CONTRACT_PATH) -> dict:
         raise ValueError(
             "wiring contract allow_paths must be a list of non-empty strings "
             "(an empty/short entry would allow-list the whole tree)")
+    # Round-13 (P3): directory entries must end with "/" — a truncated
+    # entry ("native/feature/core/src/test") also allow-listed a sibling
+    # testdata/ tree via raw startswith. Component-boundary matching only.
+    bad = [x for x in ap if "/" in x and not x.endswith("/")]
+    if bad:
+        raise ValueError(
+            f"allow_paths directory entries must end with '/': {bad} "
+            f"(raw-prefix matching would over-allow siblings)")
     return contract
 
 
 def _allowed(rel: str, allow: set) -> bool:
+    # Round-13 (P3): component-boundary matching — a directory entry
+    # "a/b/" must not allow-list "a/btestdata/x" via raw startswith.
     return any(rel.startswith(a) for a in allow)
 
 
@@ -505,9 +515,20 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             used = _construction_in_value_context(code_no_imports, symbol)
         elif mode == "call":
             # round-9: `::` callable references (`AndroidSqliteDriver::install`)
-            # now count as call-mode usage too.
-            used = (re.search(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports) is not None
-                    or re.search(rf"\b{sym}\s*::\w+", code_no_imports) is not None)
+            # count as call-mode usage.
+            # Round-13 (P2): member calls (`x.Sym.init()`) and `fun`
+            # declarations (`fun Sym.init() {}`) no longer satisfy a call
+            # binding — lookbehind guards the symbol against a preceding
+            # dot/word, and `fun`-declaration candidates are excluded.
+            used = False
+            for m3 in re.finditer(rf"(?<![.\w])\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports):
+                prefix = code_no_imports[max(0, m3.start() - 12): m3.start()]
+                if re.search(r"\bfun\s*$", prefix):
+                    continue  # a declaration, not an invocation
+                used = True
+                break
+            if not used:
+                used = re.search(rf"(?<![.\w])\b{sym}\s*::\w+", code_no_imports) is not None
         else:
             used = re.search(rf"\b{sym}\b", code_no_imports) is not None
         if not used:
@@ -612,6 +633,22 @@ def _chain_value_context(tokens: list, idx: int) -> int:
     return _block_value_context(tokens, k)
 
 
+def _controlling_kw_context(tokens: list, idx: int, keywords: tuple) -> int:
+    """Round-13 (P1): scan backward from the arm keyword's position for its
+    CONTROLLING if/when/else and evaluate the controller's own context —
+    else/when-arm expressions inherit it. Depth-free: the if/when header
+    immediately encloses the arm in real Kotlin; a keyword nested inside a
+    PRECEDING arm's expression resolves conservatively (0) via the arm
+    recursion, never a false accept."""
+    j = idx - 1
+    while j >= 0:
+        t = tokens[j]
+        if t in keywords:
+            return _block_value_context(tokens, j)
+        j -= 1
+    return 0
+
+
 def _block_value_context(tokens: list, idx: int) -> int:
     """Recursive block-context resolution: 1 iff the token at `idx` sits in
     a VALUE context, 0 otherwise, propagating outward through `{`-blocks
@@ -621,6 +658,12 @@ def _block_value_context(tokens: list, idx: int) -> int:
     if idx <= 0:
         return 0
     prev = tokens[idx - 1]
+    if prev in ("else", "->"):
+        # Round-13 (P1): an else-arm / when-arm inherits the CONTROLLING
+        # if/when's context — a statement-position `if (x) a else X()`
+        # previously passed (the local `else` token was blindly accepted,
+        # letting a build-and-drop construction satisfy a binding).
+        return _controlling_kw_context(tokens, idx - 1, ("if", "when", "else"))
     if prev in _VALUE_CONTEXT_PREV:
         return 1
     if prev.startswith("return@"):
@@ -678,7 +721,9 @@ def _block_value_context(tokens: list, idx: int) -> int:
                     break
             k -= 1
         if k >= 1 and tokens[k - 1] == "if":
-            return 1
+            # round-13 (P1): the then-arm inherits the CONTROLLING if's
+            # context — previously accepted blindly.
+            return _block_value_context(tokens, k - 1)
         return 0
     return 0
 def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
@@ -739,14 +784,22 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
         # `package.S`. A same-named service in ANY OTHER package
         # (com.other.PlaybackService) matches NONE of these; the app's OWN
         # sub-namespaces (package + .*) are acceptable (round-12).
+        # Round-13 (P1): EXACT final-component match — the round-12
+        # startswith-namespace rule let com.tsf.music.SomeOtherService (or
+        # PlaybackServiceX) satisfy the required PlaybackService. A declared
+        # service counts ONLY as: the exact FQN, the relative shorthand, the
+        # namespace-resolved name, or a same-namespace SUBPACKAGE declaration
+        # whose LAST component equals the required service exactly.
         def _ok(d: str) -> bool:
             if d == service or d == "." + service:
                 return True
-            if namespace and (d == namespace + "." + service
-                              or d.startswith(namespace + ".")):
-                return True
-            if "." in service and d == service:
-                return True
+            if "." in service:
+                return d == service
+            if namespace:
+                if d == namespace + "." + service:
+                    return True
+                if d.startswith(namespace + ".") and d.rsplit(".", 1)[-1] == service:
+                    return True
             return False
         ok = any(_ok(d) for d in declared)
         if not ok:
@@ -1388,6 +1441,60 @@ class SelfTest(unittest.TestCase):
                                              "allow_paths": []})
             hits = [v for v in vs if v["rule"].startswith("FORBIDDEN_PATTERN")]
             self.assertEqual(len(hits), 2, "typed null-host declarations must both be flagged")
+
+    def test_manifest_same_namespace_decoys_rejected(self):
+        # Round-13 (P1): com.tsf.music.SomeOtherService (and PlaybackServiceX)
+        # previously satisfied the required PlaybackService via the
+        # startswith-namespace rule.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "m.xml"
+            contract = {"required_manifest_services": ["PlaybackService"],
+                        "manifest_namespace": "com.tsf.music"}
+            base = '<manifest><application>%s</application></manifest>'
+            for decoy in ('<service android:name="com.tsf.music.SomeOtherService"/>',
+                          '<service android:name="com.tsf.music.PlaybackServiceX"/>',
+                          '<service android:name="com.other.PlaybackService"/>'):
+                mp.write_text(base % decoy, encoding="utf-8")
+                got = check_manifest_services(mp, contract)
+                self.assertEqual(len(got), 1, f"decoy must not satisfy: {decoy}")
+            # the real subpackage declaration passes
+            mp.write_text(base % '<service android:name="com.tsf.music.core.audio.PlaybackService"/>',
+                          encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract), [])
+
+    def test_construction_statement_if_when_arms_rejected(self):
+        # Round-13 (P1): statement-position if/else/when constructions
+        # previously satisfied construction bindings (the arm token was
+        # accepted blindly); value-position arms still pass.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            def ctx(body):
+                target = Path(td) / "C.kt"
+                target.write_text(body, encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                return check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertEqual(ctx("val c = if (x) a else TsfStore(kv)\n"), [])
+            self.assertNotEqual(ctx("fun f() { if (x) a else TsfStore(kv) }\n"), [])
+            self.assertNotEqual(ctx("fun f() { if (x) TsfStore(kv) }\n"), [])
+            self.assertEqual(ctx("val c = if (x) TsfStore(kv) else y\n"), [])
+            self.assertEqual(ctx("val w = when (x) { 1 -> TsfStore(kv) else -> o }\n"), [])
+            self.assertNotEqual(ctx("fun f() { when (x) { 1 -> TsfStore(kv) } }\n"), [])
+
+    def test_call_mode_member_calls_and_declarations_rejected(self):
+        # Round-13 (P2): x.Sym.init() and fun Sym.init() are not invocations.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "A.kt"
+            contract = {"required_bindings": [
+                {"file": str(target), "symbol": "AndroidSqliteDriver", "usage": "call"}]}
+            target.write_text("val y = x.AndroidSqliteDriver.install()\n", encoding="utf-8")
+            self.assertEqual(len(check_required_bindings(contract, repo_root=str(Path(td)))), 1)
+            target.write_text("fun AndroidSqliteDriver.install() {}\n", encoding="utf-8")
+            self.assertEqual(len(check_required_bindings(contract, repo_root=str(Path(td)))), 1)
+            target.write_text("object A { fun i() { AndroidSqliteDriver.install() } }\n", encoding="utf-8")
+            self.assertEqual(check_required_bindings(contract, repo_root=str(Path(td))), [])
 
     def test_ownership_dynamic_includes_fail_closed(self):
         # Round-9 (P2): literal-only include parsing passed dynamic module

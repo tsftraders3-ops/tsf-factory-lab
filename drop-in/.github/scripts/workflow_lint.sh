@@ -56,6 +56,19 @@ def normalize_triggers(raw):
         for k in raw:
             if k not in KNOWN_TRIGGERS:
                 return None, f"unknown trigger key {k!r} (misspelled? not a GitHub event)"
+        # Round-13 (P2): trigger VALUES must be null or a mapping (schedule:
+        # a non-empty list) — `workflow_dispatch: "junk"` or `push: 123` pass
+        # the key check while GitHub rejects the workflow and silently drops
+        # its triggers.
+        for k, v in raw.items():
+            if v is None:
+                continue
+            if k == "schedule":
+                if not isinstance(v, list) or not v:
+                    return None, f"schedule trigger must be a non-empty list (got {v!r})"
+                continue
+            if not isinstance(v, dict):
+                return None, f"trigger '{k}' value must be null or a mapping (got {type(v).__name__})"
         return raw, None
     if isinstance(raw, list):
         for k in raw:
@@ -144,7 +157,7 @@ if isinstance(triggers, dict) and isinstance(triggers.get("schedule"), list):
             print(f"LINT-FAIL {path}: schedule entry is not a mapping with a 'cron' key: {s!r}")
             sys.exit(1)
         schedules.append(s.get("cron", ""))
-RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
+RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]  # round-13 (P3): day-of-week 0-7 (7=Sunday, GitHub-valid)
 for cron in schedules:
     fields = cron.split()
     if len(fields) != 5:

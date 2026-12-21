@@ -83,7 +83,7 @@ jobs:
           # expected workflow was reported missing and issue-filing was
           # attempted against the same failing API. The probe now fails the
           # step on transport errors BEFORE any phantom-missing diagnosis.
-          if ! REGISTERED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq '.workflows[].path')"; then
+          if ! REGISTERED="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq '.workflows[].path')"; then
             echo "::error::heartbeat cannot read the workflow registry (gh api transport failure) — NO P0 diagnosis is trustworthy" >&2
             exit 1
           fi

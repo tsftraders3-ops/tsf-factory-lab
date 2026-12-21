@@ -236,10 +236,14 @@ jobs:
 
       - name: Upload session patch + telemetry sidecar
         if: always()
+        # Round-13 (P2): no attempt suffix + overwrite — re-run-failed-jobs
+        # (attempt++ without re-running the session) previously looked for a
+        # -a<new_attempt> artifact that never existed.
         uses: actions/upload-artifact@v4
         with:
-          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: worker-session-${{ github.run_id }}
           retention-days: 3
+          overwrite: true
           path: |
             /tmp/session-patch.patch
             /tmp/telemetry-*.json
@@ -266,7 +270,7 @@ jobs:
       - name: Download the session patch (DATA)
         uses: actions/download-artifact@v4
         with:
-          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: worker-session-${{ github.run_id }}
           path: /tmp/session-in
 
       - name: Fresh checkout (no credentials in this job at all)
@@ -315,7 +319,7 @@ jobs:
           # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
-          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
@@ -354,7 +358,7 @@ jobs:
       - name: Download the session patch (DATA, again — fresh runner)
         uses: actions/download-artifact@v4
         with:
-          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: worker-session-${{ github.run_id }}
           path: /tmp/session-in
 
       - name: Fresh checkout (TRUSTED scripts — this runner is clean)
@@ -403,7 +407,7 @@ jobs:
           # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
-          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
@@ -447,9 +451,39 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: worker-telemetry-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: worker-telemetry-${{ github.run_id }}
           retention-days: 14
+          overwrite: true
           path: |
             /tmp/telemetry-*.json
             /tmp/artifact-bundle/*
           if-no-files-found: ignore
+
+  lease-cleanup:
+    # Round-13 (P2): a successful session followed by a FAILED gate or
+    # publish orphaned the stable lane-<role> lease for the full 220-min
+    # TTL — the publish job's release step never runs when the gate fails
+    # (the job is skipped). This cleanup job runs whenever the gate or
+    # publish job FAILED and performs the ownership-checked release.
+    needs: [session, gate, publish]
+    if: ${{ always() && !cancelled() && (needs.gate.result == 'failure' || needs.publish.result == 'failure') && needs.session.outputs.session_started == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (release needs a git worktree)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release the orphaned lane lease (ownership-checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE_ID: ${{ needs.session.outputs.role_id }}
+        run: |
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="${AUTH}"
+          unset AUTH
+          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID}" || true

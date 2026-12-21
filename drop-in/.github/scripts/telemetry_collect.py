@@ -232,8 +232,13 @@ def report(days: int = 7) -> int:
     # Round-12 (P2): rows MISSING queue_wait_s are EXCLUDED from the
     # series (a defaulted 0.0 dragged p50 under the alarm threshold).
     qs = sorted(r["queue_wait_s"] for r in rows if isinstance(r.get("queue_wait_s"), (int, float)))
-    rl = sum(1 for r in rows if r.get("rate_limited")) / len(rows)
-    mc = sum(1 for r in rows if r.get("conflicts")) / len(rows)
+    # Round-13 (P2): denominators are the rows CARRYING each field —
+    # orchestrator/legacy rows without them previously counted as
+    # negatives and diluted a true 40% worker rate under the 25% alarm.
+    rl_rows = [r for r in rows if "rate_limited" in r]
+    mc_rows = [r for r in rows if "conflicts" in r]
+    rl = (sum(1 for r in rl_rows if r.get("rate_limited")) / len(rl_rows)) if rl_rows else 0.0
+    mc = (sum(1 for r in mc_rows if r.get("conflicts")) / len(mc_rows)) if mc_rows else 0.0
     # smoke flake streak: consecutive smoke-carrying rows (newest first)
     # with smoke != "pass" — smoke-less rows (orchestrator/non-smoke roles)
     # are SKIPPED so they cannot reset the streak.
@@ -252,8 +257,13 @@ def report(days: int = 7) -> int:
     # Blind-Critic round-9 (P3): statistics.median, not the upper-median
     # qs[len(qs)//2] — waits [0,120] previously reported 120s and fired the
     # >60s alarm although the true median (60s) would not.
-    q_p50 = statistics.median(qs)
-    print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta if av_delta is not None else 'n/a(insufficient-data)'}")
+    # Round-13 (P1): the round-12 missing-value exclusion can leave qs
+    # EMPTY — median([]) raised StatisticsError and crashed the report
+    # (hygiene filed a phantom regression). Empty = no data: no median, no
+    # alarm.
+    q_p50 = statistics.median(qs) if qs else None
+    q_p50_s = f"{q_p50:.0f}s" if q_p50 is not None else "n/a(no-data)"
+    print(f"rows={len(rows)} queue_p50={q_p50_s} rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta if av_delta is not None else 'n/a(insufficient-data)'}")
     print("per-model verdicts (Gen-3.5):")
     verdicts = per_model_verdict(rows)
     for v in verdicts:
@@ -261,7 +271,7 @@ def report(days: int = 7) -> int:
         eff_s = f"{eff:.2f}" if eff is not None else "n/a"
         print(f"  {v['model']}: runs={v['runs']} rework_p50={v['rework_p50_min']:.0f}m invariants_per_100k={eff_s}")
     alarms = []
-    if q_p50 > ALARMS["queue_wait_p50_s"]:
+    if q_p50 is not None and q_p50 > ALARMS["queue_wait_p50_s"]:
         alarms.append(f"queue_wait_p50 {q_p50:.0f}s > {ALARMS['queue_wait_p50_s']}s")
     if rl > ALARMS["rate_limited_fraction"]:
         alarms.append(f"rate_limited {rl:.0%} > {ALARMS['rate_limited_fraction']:.0%}")

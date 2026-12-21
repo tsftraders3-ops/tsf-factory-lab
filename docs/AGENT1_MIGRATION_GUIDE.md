@@ -60,6 +60,48 @@ telemetry gains `rework_cost_min` + `invariant_delta_per_100k_tokens`.
    positives; then flip to blocking — BEFORE the publish step (Gen-3.5
    order: merge → gate → publish; see R4). **Rollback: flip the
    step back to non-blocking (one line).**
+### The Compose Semantics wiring-check pattern (moved out of the shipped test tree — round-13)
+
+Round-1 shipped this as an @Ignore'd template .kt — a permanently-skipped
+hollow "pattern" in the unit-test scoreboard (round-13 P3: it asserts
+nothing and can never fail). The PATTERN itself is documentation; each
+module copies it with REAL screen + state + assertions:
+
+```kotlin
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class ScreenWiringSemanticsTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun screenRendersRealWiredContent() {
+        compose.setContent {
+            HomeScreen(
+                state = HomeUi(data = realHomeDataFromTheProductionPath),
+                onOpenCollection = { },
+                onPlay = { },
+            )
+        }
+        // wiring proof: nodes that exist ONLY when the real provider graph
+        // is connected (library rows with real track ids, REASON_LINES
+        // nodes, real collection titles).
+        compose.onNodeWithText(realCollectionTitle).assertExists()
+        compose.onNodeWithTag("library_row_${'$'}realTrackId").assertExists()
+        // anti-wiring: forbidden placeholders produce distinguishable
+        // semantic trees — assert their nodes are ABSENT.
+        compose.onNodeWithText("Demo").assertDoesNotExist()
+    }
+}
+```
+
+Dependencies (already in :app / :feature:core build.gradle.kts):
+`testImplementation("androidx.compose.ui:ui-test-junit4")`,
+`debugImplementation("androidx.compose.ui:ui-test-manifest")`,
+`testImplementation(libs.robolectric)`. Seconds per class, 0% emulator
+flake (the #36-class wall-clock flakes cannot occur — no emulator, no KVM).
+
 3. Ship the androidTest smoke suite seed
    (`drop-in/native/app/src/androidTest/.../SmokeStartupTest.kt`) — with ONE
    test present, the tester's emulator step un-gates

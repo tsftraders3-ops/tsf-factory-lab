@@ -159,6 +159,17 @@ class SmokeStartupTest {
                     "(was ${gotBinder?.javaClass?.name})",
                 gotBinder is android.os.Binder,
             )
+            // Round-13 (P3): the binder's interface descriptor must carry the
+            // Media3 session identity — a plain `object : Binder() {}` dummy
+            // from a stub onBind passes the type check while proving nothing.
+            // (If the media3 version changes its descriptor, the R2 smoke
+            // calibration updates this string.)
+            val descriptor = runCatching { gotBinder!!.interfaceDescriptor }.getOrNull()
+            assertTrue(
+                "binder interfaceDescriptor must carry the media3 session identity " +
+                    "(was ${descriptor?.take(80)})",
+                descriptor?.contains("media3", ignoreCase = true) == true,
+            )
         } finally {
             runCatching { context.unbindService(connection) }
         }

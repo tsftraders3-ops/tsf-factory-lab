@@ -158,8 +158,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: merge-train-${{ github.run_id }}
           retention-days: 3
+          overwrite: true
           path: /tmp/merge-train.patch
           if-no-files-found: error
 
@@ -183,7 +184,7 @@ jobs:
       - name: Download the merge-train patch (DATA)
         uses: actions/download-artifact@v4
         with:
-          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: merge-train-${{ github.run_id }}
           path: /tmp/train-in
 
       - name: Fresh checkout (no credentials in this job at all)
@@ -240,7 +241,7 @@ jobs:
           RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
           # Round-12 (P2): package-form shadow modules (yaml/__init__.py, sitecustomize/).
-          SHADOW_PKG="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected before publish"
@@ -281,7 +282,7 @@ jobs:
       - name: Download the merge-train patch (DATA, again — fresh runner)
         uses: actions/download-artifact@v4
         with:
-          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: merge-train-${{ github.run_id }}
           path: /tmp/train-in
 
       - name: Fresh checkout (TRUSTED scripts — this runner is clean)
@@ -320,7 +321,7 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          SHADOW_PKG="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E '^[A-Za-z]+\s+[^/]+/__init__\.py$' || true)"
+          SHADOW_PKG="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
             echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected at publish"
@@ -349,8 +350,9 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: orchestrator-ledger-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: orchestrator-ledger-${{ github.run_id }}
           retention-days: 3
+          overwrite: true
           path: telemetry/ledger.jsonl
           if-no-files-found: ignore
 
@@ -360,7 +362,11 @@ jobs:
     # the cycle's worker sidecars, and the seed can no longer collide with
     # the publish step's own ledger (it consumes the uploaded artifact).
     needs: [merge, gate, publish]
-    if: ${{ !cancelled() }}
+    # Round-13 (P2): `always()` — GitHub SKIPS a job whose needed job was
+    # skipped unless the if contains always(); the plain !cancelled() let
+    # gate-failure cycles skip telemetry (losing the fold) exactly when it
+    # mattered.
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -382,7 +388,7 @@ jobs:
       - name: Download THIS cycle's post-publish orchestrator ledger (DATA)
         uses: actions/download-artifact@v4
         with:
-          name: orchestrator-ledger-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: orchestrator-ledger-${{ github.run_id }}
           path: /tmp/orch-ledger-in
         continue-on-error: true   # absent on failed-publish cycles — the row is folded next cycle
 
@@ -439,6 +445,13 @@ jobs:
           # runs' ledger artifacts re-fold with dedup.
           for run in $(gh run list --workflow opencode-orchestrator-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
             gh run download "$run" --pattern "orchestrator-ledger-*" --dir "/tmp/telemetry-in/orch-$run" 2>/dev/null || true
+          done
+          # Round-13 (P2): downloaded orchestrator-ledger artifacts are
+          # ledger.jsonl files — fold only globs *.json. Convert each to a
+          # JSON-array sidecar (bad lines tolerated/skipped) BEFORE the fold.
+          for f in /tmp/telemetry-in/orch-*/ledger.jsonl; do
+            [ -f "$f" ] || continue
+            python3 -c 'import json,sys;rows=[r for r in (json.loads(l) for l in open(sys.argv[1],encoding="utf-8",errors="ignore") if l.strip()) if isinstance(r,dict)];print(json.dumps(rows))' "$f" > "${f%.jsonl}.json" 2>/dev/null || rm -f "$f"
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no sidecars found in the last 10 worker runs (and no orchestrator row this cycle)'
@@ -504,8 +517,9 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: orchestrator-telemetry-${{ github.run_id }}-a${{ github.run_attempt }}
+          name: orchestrator-telemetry-${{ github.run_id }}
           retention-days: 14
+          overwrite: true
           path: |
             /tmp/telemetry-*.json
             telemetry/ledger.jsonl

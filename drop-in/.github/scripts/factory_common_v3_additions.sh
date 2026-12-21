@@ -96,6 +96,10 @@ PY
 )"
   fi
   assert_model_allowlisted "$model" || return 2
+  # Round-13 (P2): BOTH models are tier-checked before either file is
+  # written — a typo'd or disallowed fallback_model silently ran a
+  # forbidden scout; a primary-tier value in preferred_model also passed.
+  assert_subagent_model "$model" || return 2
   # Round-12 (P3): the advertised fallback is now IMPLEMENTED — a second
   # harness file (scout-fallback.md) is written on the fallback model; the
   # session prompt tells the primary agent to switch when the preferred
@@ -107,6 +111,7 @@ lanes = json.load(open('.github/factory/lanes.json'))
 print(lanes.get('scout_agent', {}).get('fallback_model', 'opencode/hy4-flash-free'))
 PY
 )"
+  assert_subagent_model "$fallback" || return 2
   local scout_dir=".opencode/agent"
   mkdir -p "$scout_dir"
   for which in scout scout-fallback; do
