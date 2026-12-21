@@ -90,6 +90,22 @@ class SmokeStartupTest {
             com.tsf.music.TsfAudioGraph::class.java,
             g?.javaClass,
         )
+        // Blind-Critic round-11 (P2): concrete holder class identity alone
+        // passes for a HOLLOW graph — a TsfAudioGraph constructed around
+        // stub/null providers (the #34-class hollow-app bug) stays green if
+        // only the holder is checked. Every declared field of the resolved
+        // graph must be non-null: a null-provider graph fails HERE.
+        val hollow = mutableListOf<String>()
+        for (f in g!!.javaClass.declaredFields) {
+            runCatching {
+                f.isAccessible = true
+                if (f.get(g) == null) hollow.add(f.name)
+            }
+        }
+        assertTrue(
+            "TsfAudioGraph fields must not be null (hollow graph: ${hollow.joinToString()})",
+            hollow.isEmpty(),
+        )
     }
 
     @Test

@@ -90,6 +90,10 @@ jobs:
 
       - name: Install OpenCode v2 CLI
         run: |
+          # Round-11 (P3): pipefail — a failed curl piped into bash fed it
+          # EMPTY input, bash exited 0, and the step went green with no CLI
+          # installed (the failure only surfaced at session time).
+          set -o pipefail
           curl -fsSL https://opencode.ai/v2/install | bash
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -134,9 +138,13 @@ jobs:
           # diff would miss new files). Stage everything and emit the FULL
           # binary diff against the immutable base.
           BASE_SHA="${{ steps.base.outputs.base_sha }}"
+          # Round-11 (P1): the generated .opencode/ scout harness is factory
+          # infrastructure, not merge output — it is unstaged so it can never
+          # ride inside the published patch (mirrors the worker export step).
           git add -A
+          git reset -q -- .opencode 2>/dev/null || true
           git diff --cached --binary "$BASE_SHA" > /tmp/merge-train.patch
-          echo "merge-train patch: $(wc -l < /tmp/merge-train.patch) lines vs $BASE_SHA"
+          echo "merge-train patch: $(wc -l < /tmp/merge-train.patch) lines vs $BASE_SHA (scout harness excluded)"
 
       - name: Upload merge-train patch (the only artifact from the untrusted runner)
         if: always()
@@ -147,15 +155,20 @@ jobs:
           path: /tmp/merge-train.patch
           if-no-files-found: error
 
-  gate-and-publish:
+  gate:
+    # Blind-Critic round-11 (P1): the orchestrator had NO trusted build
+    # verification before publishing the merge train (only the textual wiring
+    # gate, whose own docstring admits its dead-branch floor) — a cross-lane
+    # merge that breaks compilation but passes the heuristics landed on
+    # integration and poisoned every lane's next base. The build gate now
+    # runs TOKENLESSLY on its own disposable runner (mirroring the worker's
+    # gate job), and the publish job below needs it green.
     needs: merge
-    # Blind-Critic round-10 (P1): the default success() condition skipped
-    # the gate (and the lease release + telemetry persist) whenever the
-    # merge job exited nonzero AFTER exporting its partial train patch —
-    # the exact honest-exit case the export step was built for.
     if: ${{ !cancelled() && needs.merge.outputs.MERGE_BASE_SHA != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     env:
       MERGE_BASE_SHA: ${{ needs.merge.outputs.MERGE_BASE_SHA }}
     steps:
@@ -165,7 +178,7 @@ jobs:
           name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
           path: /tmp/train-in
 
-      - name: Fresh checkout of the integration branch (TRUSTED scripts/contract)
+      - name: Fresh checkout (no credentials in this job at all)
         uses: actions/checkout@v4
         with:
           ref: native-kotlin-compose
@@ -185,7 +198,7 @@ jobs:
       - name: Apply the merge-train patch (with immutable-base verification)
         run: |
           set -euo pipefail
-          BASE_SHA="${MERGE_BASE_SHA:?MERGE_BASE_SHA missing — refusing to publish without the immutable base}"
+          BASE_SHA="${MERGE_BASE_SHA:?MERGE_BASE_SHA missing — refusing to gate without the immutable base}"
           CURRENT="$(git rev-parse HEAD)"
           if [ "$CURRENT" != "$BASE_SHA" ]; then
             echo "::error::integration ref moved during the merge job ($BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
@@ -193,7 +206,7 @@ jobs:
           fi
           # Blind-Critic round-9 (P1): a ZERO-SIZE patch is an explicit NO-OP
           # (empty merge train) — `git apply --check` on empty input dies with
-          # 'No valid patches in input' and fails an otherwise clean cycle.
+          # 'No valid patches in input'. Skip the apply.
           if [ ! -s /tmp/train-in/merge-train.patch ]; then
             echo "::notice::merge-train patch is EMPTY — no-op cycle (nothing staged; gate+publish proceed on the unpatched base)"
           else
@@ -201,7 +214,7 @@ jobs:
             git apply /tmp/train-in/merge-train.patch
             git add -A
           fi
-          echo "patched tree ready for the trusted gate"
+          echo "patched tree ready for the tokenless gate"
 
       - name: Reject .github riders + shadow modules (destination-aware, trusted surface)
         run: |
@@ -214,11 +227,13 @@ jobs:
           # patch-planted repo-root yaml.py/re.py shadows stdlib/third-party
           # imports for any python run with cwd=repo-root (the lint's
           # stdin-python), and sitecustomize.py auto-imports.
-          RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github)"
+          # Round-11 (P1): .opencode/ joins the trusted surfaces (mirrors
+          # the worker gate).
+          RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
           SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
           if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
-            echo "::error::merge train carries .github/shadow-module changes — rejected before publish"
+            echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected before publish"
             printf '%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_AUTO"
             exit 1
           fi
@@ -234,6 +249,73 @@ jobs:
           python3 /tmp/pristine-github/scripts/verify_wiring.py
           bash /tmp/pristine-github/scripts/workflow_lint.sh
 
+      - name: Tokenless build gate on the patched tree
+        # Round-11 (P1): the merge train gets the SAME build verification the
+        # worker lane patches get — driven by lanes.json build_command, on
+        # this disposable tokenless runner (whatever the patched Gradle code
+        # tampers with dies with this runner).
+        run: |
+          set -euo pipefail
+          CMD="$(python3 -I -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
+          echo "tokenless build gate: ${CMD}"
+          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
+
+  publish:
+    needs: [merge, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.merge.outputs.MERGE_BASE_SHA != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MERGE_BASE_SHA: ${{ needs.merge.outputs.MERGE_BASE_SHA }}
+    steps:
+      - name: Download the merge-train patch (DATA, again — fresh runner)
+        uses: actions/download-artifact@v4
+        with:
+          name: merge-train-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: /tmp/train-in
+
+      - name: Fresh checkout (TRUSTED scripts — this runner is clean)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Snapshot the PRISTINE trusted scripts (before any patch application)
+        run: |
+          rm -rf /tmp/pristine-github
+          cp -r .github /tmp/pristine-github
+          find /tmp/pristine-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Re-apply the merge-train patch as DATA (immutable-base verification)
+        run: |
+          set -euo pipefail
+          BASE_SHA="${MERGE_BASE_SHA:?MERGE_BASE_SHA missing — refusing to publish without the immutable base}"
+          CURRENT="$(git rev-parse HEAD)"
+          if [ "$CURRENT" != "$BASE_SHA" ]; then
+            echo "::error::integration ref moved during the merge job ($BASE_SHA -> $CURRENT) — re-run the cycle instead of publishing onto a moved base"
+            exit 1
+          fi
+          if [ ! -s /tmp/train-in/merge-train.patch ]; then
+            echo "::notice::EMPTY merge train — no-op cycle (publish pushes nothing new)"
+          else
+            git apply --check /tmp/train-in/merge-train.patch
+            git apply /tmp/train-in/merge-train.patch
+            git add -A
+          fi
+          echo "patched tree ready for the tokened publish"
+
+      - name: Re-verify riders on THIS runner (same rules as the gate job)
+        run: |
+          set -euo pipefail
+          RIDERS="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- .github .opencode)"
+          SHADOW_ROOT="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          SHADOW_AUTO="$(git diff --cached --name-status "${MERGE_BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+            echo "::error::merge train carries .github/.opencode/shadow-module changes — rejected at publish"
+            exit 1
+          fi
+
       - name: Publish + ledger (TRUSTED job holds the tokens)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,47 +324,99 @@ jobs:
         run: |
           # Engine contract: run_orchestrator.sh --publish-only pushes the
           # already-gated tree (this checkout), tags, releases, appends the
-          # orchestrator ledger row, and dispatches the tester chain. It runs
-          # AFTER the gate in the SAME trusted job — a green gate is a
-          # precondition, not a decoration.
+          # orchestrator ledger row, and dispatches the tester chain. The
+          # build + wiring gates ALREADY passed on the gate job's separate
+          # tokenless runner; the engine script runs from the PRISTINE
+          # snapshot (round-10 P0).
           bash /tmp/pristine-github/scripts/run_orchestrator.sh --publish-only
 
-      - name: Seed ledger from origin/telemetry + fold worker sidecars (deduped)
-        if: always()
+      - name: Ship the post-publish ledger for the telemetry job (round-11 P1)
+        # The engine appends the orchestrator's OWN row to telemetry/ledger.jsonl
+        # in THIS worktree — previously the next step overwrote that file with
+        # the origin/telemetry copy and the orchestrator's row was lost every
+        # cycle. The telemetry job (separate runner) now folds this artifact in.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: orchestrator-ledger-${{ github.run_id }}-a${{ github.run_attempt }}
+          retention-days: 3
+          path: telemetry/ledger.jsonl
+          if-no-files-found: ignore
+
+  telemetry:
+    # Round-11 (P1): split from the old gate-and-publish job — telemetry
+    # runs on its OWN always()-conditioned job: failed gates no longer lose
+    # the cycle's worker sidecars, and the seed can no longer collide with
+    # the publish step's own ledger (it consumes the uploaded artifact).
+    needs: [merge, gate, publish]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MERGE_BASE_SHA: ${{ needs.merge.outputs.MERGE_BASE_SHA }}
+    steps:
+      - name: Fresh checkout (TRUSTED scripts)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Snapshot the PRISTINE trusted scripts
+        run: |
+          rm -rf /tmp/pristine-github
+          cp -r .github /tmp/pristine-github
+          find /tmp/pristine-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Download THIS cycle's post-publish orchestrator ledger (DATA)
+        uses: actions/download-artifact@v4
+        with:
+          name: orchestrator-ledger-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: /tmp/orch-ledger-in
+        continue-on-error: true   # absent on failed-publish cycles — the row is folded next cycle
+
+      - name: Seed ledger from origin/telemetry + fold sidecars (deduped)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           mkdir -p /tmp/telemetry-in telemetry
-          # Blind-Critic round-10 (P1): the seed fetch was UNAUTHENTICATED
-          # with `|| true` — a transport failure on a private repo silently
-          # created an EMPTY ledger, and the persist step then OVERWROTE the
-          # real telemetry branch with that truncated fold (silent history
-          # loss). Now: authenticated fetch, and rc!=2 (transport) FAILS
-          # the seed — only rc 2 (branch absent) means "fresh ledger".
-          SEED_RC=0
-          git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || SEED_RC=$?
-          if [ "${SEED_RC:-0}" -ne 0 ] && [ "${SEED_RC:-0}" -ne 2 ]; then
-            echo "::error::telemetry seed fetch transport failure (rc=$SEED_RC) — refusing to fold against an unknown ledger state" >&2
-            exit 1
-          fi
-          if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
+          # Blind-Critic round-11 (P1): `git fetch origin telemetry` on an
+          # ABSENT branch exits 128 — NOT 2 (that is the ls-remote
+          # --exit-code convention) — so the round-10 rc check treated every
+          # fresh install as a transport failure and never bootstrapped.
+          # Absent-vs-transport is now distinguished by ls-remote FIRST.
+          git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1
+          LSRC=$?
+          if [ "$LSRC" -eq 0 ]; then
+            if ! git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry; then
+              echo "::error::telemetry seed fetch transport failure (branch exists, fetch failed) — refusing to fold against an unknown ledger state" >&2
+              exit 1
+            fi
             git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
             echo "ledger seeded from origin/telemetry ($(wc -l < telemetry/ledger.jsonl) rows)"
-          else
+          elif [ "$LSRC" -eq 2 ]; then
             : > telemetry/ledger.jsonl
             echo "no telemetry branch yet — starting a fresh ledger"
+          else
+            echo "::error::telemetry branch probe transport failure (ls-remote rc=$LSRC) — refusing to fold against an unknown ledger state" >&2
+            exit 1
+          fi
+          # the publish job's own orchestrator row (uploaded artifact) folds
+          # in as a sidecar (round-11 P1: previously overwritten and lost).
+          if [ -f /tmp/orch-ledger-in/ledger.jsonl ]; then
+            python3 -c "import json,sys; rows=[json.loads(l) for l in open('/tmp/orch-ledger-in/ledger.jsonl') if l.strip()]; print(json.dumps(rows))" > /tmp/telemetry-in/orchestrator-own.json 2>/dev/null || true
           fi
           # cross-run sidecar download (gh --pattern is the glob flag)
           for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
             gh run download "$run" --pattern "worker-telemetry-*" --dir "/tmp/telemetry-in/run-$run" 2>/dev/null || true
           done
           find /tmp/telemetry-in -name "*.json" -exec sh -c 'for f; do mv "$f" "/tmp/telemetry-in/$(basename "$(dirname "$f")")__$(basename "$f")"; done' _ {} + 2>/dev/null || true
-          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 10 worker runs'
+          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no sidecars found in the last 10 worker runs (and no orchestrator row this cycle)'
           python3 /tmp/pristine-github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 
       - name: Persist ledger delta to the telemetry branch
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -303,7 +437,7 @@ jobs:
           # on in the run artifact) and clean untracked leftovers, so the
           # telemetry checkout starts from a CLEAN tree; checkout failures
           # now FAIL LOUDLY.
-          git reset -q --hard "${MERGE_BASE_SHA:?}" || { echo '::error::telemetry persist: hard reset to the immutable base failed' >&2; exit 1; }
+          git reset -q --hard "${MERGE_BASE_SHA:-HEAD}" || { echo '::error::telemetry persist: hard reset failed' >&2; exit 1; }
           git clean -qfd 2>/dev/null || true
           git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || true
           git config user.name "tsf-opencode-bot" || true
@@ -336,7 +470,7 @@ jobs:
           fi
 
       - name: Upload orchestrator telemetry + logs (run-attempt-suffixed)
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: orchestrator-telemetry-${{ github.run_id }}-a${{ github.run_attempt }}

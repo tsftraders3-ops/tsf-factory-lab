@@ -1,5 +1,5 @@
 {
-  "comment": "Bidirectional contract for the shipped :app assembly (Gen-3.5). NEGATIVE: any forbidden symbol/pattern/identifier hit under scan_roots (minus allow list) fails the gate. POSITIVE: every required_binding's production implementation must be referenced by its owner file — TsfContainer/TsfApplication skipping a real provider graph is a hollow-app bug no blacklist can see. The forbidden_identifier_patterns catch placeholders invented TOMORROW (any *Demo*/*Stub*/*Fake*/*Scaffold* import/declaration/call), calibrated 2026-12-21 with zero false positives on the real tree. Grows when QA files a wiring bug: each new bug class adds its rule here in the same fix.",
+  "comment": "Bidirectional contract for the shipped :app assembly (Gen-3.5). NEGATIVE: any forbidden symbol/pattern/identifier hit under scan_roots (minus allow list) fails the gate. POSITIVE: every required_binding's production implementation must be referenced by its owner file \u2014 TsfContainer/TsfApplication skipping a real provider graph is a hollow-app bug no blacklist can see. The forbidden_identifier_patterns catch placeholders invented TOMORROW (any *Demo*/*Stub*/*Fake*/*Scaffold* import/declaration/call), calibrated 2026-12-21 with zero false positives on the real tree. Grows when QA files a wiring bug: each new bug class adds its rule here in the same fix.",
   "forbidden_symbols": [
     "DemoCatalog",
     "FeatureCoreScaffold",
@@ -7,10 +7,10 @@
     "NotImplementedError"
   ],
   "forbidden_patterns": [
-    "journeyHost\\s*=\\s*null",
-    "playbackHost\\s*=\\s*null",
-    "overlayStorage\\s*=\\s*null",
-    "syncedLyricsByTrack\\s*=\\s*null",
+    "journeyHost\\s*(?::[^=\\n]*)?=\\s*null",
+    "playbackHost\\s*(?::[^=\\n]*)?=\\s*null",
+    "overlayStorage\\s*(?::[^=\\n]*)?=\\s*null",
+    "syncedLyricsByTrack\\s*(?::[^=\\n]*)?=\\s*null",
     "remember\\s*\\{\\s*mutableStateOf\\(emptyList<Track>\\(\\)\\)\\s*\\}",
     "\\bTODO\\s*\\("
   ],
@@ -79,10 +79,11 @@
     "native/feature/core/src/androidTest/",
     "native/feature/ai/src/androidTest/"
   ],
-  "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service — PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21).",
+  "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service \u2014 PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21).",
   "_identifier_patterns_note": "Removed (Blind-Critic round 2): raw regex identifier patterns bypassed the scanner's calibrated CamelCase-segment logic and matched Material3's Scaffold( and ordinary identifiers (StubbedThing, Demonstrate). The verify_wiring.py segment scanner (comments/strings stripped, single-segment words exempt, Scaffold/scaffold exempt) is the single identifier authority.",
-  "_scan_scope_note": "Round-4 fix: production sources of every :core:* module are scanned (a stub behind a core factory could previously ship unscanned); feature test source sets (both unit and androidTest) are allowlisted — legitimate test doubles there are not shipped code.",
+  "_scan_scope_note": "Round-4 fix: production sources of every :core:* module are scanned (a stub behind a core factory could previously ship unscanned); feature test source sets (both unit and androidTest) are allowlisted \u2014 legitimate test doubles there are not shipped code.",
   "forbidden_raw_patterns": [
     "TODO\\s*\\(\\s*\\\"wire"
-  ]
+  ],
+  "_pattern_note": "Round-11 (P2): null-host patterns allow an optional type annotation (val journeyHost: Host? = null / fun f(journeyHost: Host? = null)) \u2014 the old name=value-only shapes missed the typed forms."
 }

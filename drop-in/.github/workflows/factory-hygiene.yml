@@ -123,12 +123,31 @@ jobs:
           # Blind-Critic round-3: the ledger lives on the telemetry branch —
           # materialize it before reporting (the integration-branch checkout
           # carries no ledger).
-          git fetch -q origin telemetry 2>/dev/null || true
-          if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
+          # Blind-Critic round-11 (P2): the masked fetch made a transport/
+          # auth failure indistinguishable from "no telemetry branch yet" —
+          # the report then ran on a MISSING ledger, printed "no rows", and
+          # exited green on the exact night an alarm should have fired.
+          # ls-remote FIRST: rc 2 = genuinely absent (OK), other = transport
+          # failure (this step FAILS); a PRESENT branch with a missing ledger
+          # path is likewise a hard error.
+          git ls-remote --exit-code origin refs/heads/telemetry >/dev/null 2>&1
+          LSRC=$?
+          if [ "$LSRC" -eq 0 ]; then
+            if ! git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry; then
+              echo "::error::telemetry branch exists but the fetch failed (transport) — refusing to report on an unknown ledger" >&2
+              exit 1
+            fi
+            if ! git show origin/telemetry:telemetry/ledger.jsonl > /tmp/ledger.jsonl 2>/dev/null || [ ! -s /tmp/ledger.jsonl ]; then
+              echo "::error::telemetry branch exists but its ledger path is missing/empty — refusing to report on a truncated ledger" >&2
+              exit 1
+            fi
             mkdir -p telemetry
-            git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
-          else
+            cp /tmp/ledger.jsonl telemetry/ledger.jsonl
+          elif [ "$LSRC" -eq 2 ]; then
             echo "::notice::no telemetry branch yet — report will show 'no ledger yet'"
+          else
+            echo "::error::telemetry branch probe transport failure (ls-remote rc=$LSRC) — refusing to report on an unknown ledger" >&2
+            exit 1
           fi
           set +e
           OUT="$(python3 .github/scripts/telemetry_collect.py report --days 7 2>&1)"

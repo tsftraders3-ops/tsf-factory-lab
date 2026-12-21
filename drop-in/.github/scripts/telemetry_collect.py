@@ -76,12 +76,11 @@ def _row_key(row: dict) -> str | None:
     DISTINCT rows sharing identity fields (differing smoke/app_verified) no
     longer collide. Rows missing run_id (no identity at all) return None and
     are quarantined by the fold (warned + skipped), never silently collapsed."""
-    if row.get("run_id") in (None, ""):
-        return None
-    # Blind-Critic round-9 (P2): a malformed ledger row (scalar line such
-    # as `42`, or a list element) must be QUARANTINED, not crash the fold —
-    # _row_key is only defined for dict-shaped rows.
+    # Round-11 (P3): the isinstance guard must come FIRST — row.get on a
+    # scalar crashed before the round-9 guard could quarantine it.
     if not isinstance(row, dict):
+        return None
+    if row.get("run_id") in (None, ""):
         return None
     canon = enrich({k: v for k, v in row.items() if k != "ts"})
 
@@ -160,12 +159,20 @@ def _load_rows(days: int) -> list[dict]:
             continue
         rows.append(row)
     def _ts(r):
-        import calendar
+        import calendar, datetime
+        # Round-11 (P2): ISO-8601 variants (offsets, fractional seconds —
+        # Python isoformat()) previously fell to epoch 0 and the row was
+        # silently DROPPED from every window/alarm. fromisoformat handles
+        # them; the legacy strptime stays as the fast path.
+        raw = r.get("ts", "1970-01-01T00:00:00Z")
         try:
-            return calendar.timegm(time.strptime(r.get("ts", "1970-01-01T00:00:00Z"),
-                                                "%Y-%m-%dT%H:%M:%SZ"))
+            return calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%SZ"))
         except (ValueError, TypeError):
-            return 0.0
+            try:
+                dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                return dt.timestamp() if dt.tzinfo else dt.timestamp()
+            except (ValueError, TypeError):
+                return 0.0
     return [r for r in rows if _ts(r) >= cutoff]
 
 

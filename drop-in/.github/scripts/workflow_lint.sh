@@ -86,7 +86,10 @@ except Exception as e:
 if not isinstance(doc, dict):
     print(f"LINT-FAIL {path}: not a mapping")
     sys.exit(1)
-triggers = doc.get("on") or doc.get(True) or doc.get("true")
+# Round-11 (P2): a quoted "true": key is NOT a trigger (GitHub's YAML parses
+# bare `on:` as boolean True; the string "true" is a different key) — only
+# "on" and the boolean True key are real.
+triggers = doc.get("on") or doc.get(True)
 if not triggers:
     print(f"LINT-FAIL {path}: no triggers under 'on:'")
     sys.exit(1)
@@ -109,6 +112,12 @@ for name, job in jobs.items():
         sys.exit(1)
     if "uses" not in job and "runs-on" not in job:
         print(f"LINT-FAIL {path}: job '{name}' has neither 'runs-on' nor 'uses'")
+        sys.exit(1)
+    # Round-11 (P2): `uses` combined with runs-on/steps is INVALID on GitHub
+    # (reusable-workflow jobs define neither) — the workflow would be
+    # silently dropped, the exact failure class this lint kills.
+    if "uses" in job and ("runs-on" in job or "steps" in job):
+        print(f"LINT-FAIL {path}: job '{name}' combines 'uses' with runs-on/steps (invalid on GitHub — the workflow would be dropped)")
         sys.exit(1)
     steps = job.get("steps")
     if "uses" not in job:
@@ -171,7 +180,12 @@ PY
 done
 
 # REQUIRED workflows must exist and be dispatchable (config-driven, not vibes)
-REQUIRED="${REQUIRED_WORKFLOWS-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml}"
+# Round-11 (P2): factory-hygiene joins the REQUIRED list, and every REQUIRED
+# factory workflow must keep BOTH its workflow_dispatch AND its schedule
+# triggers — hygiene losing triggers (or a worker losing its whole schedule
+# block while keeping dispatch) previously passed lint green while the
+# nightly/scheduled factory silently stopped.
+REQUIRED="${REQUIRED_WORKFLOWS-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml .github/workflows/factory-hygiene.yml}"
 for wf in $REQUIRED; do
   if [ ! -f "$wf" ]; then
     echo "LINT-FAIL: REQUIRED workflow missing: $wf"
@@ -193,7 +207,11 @@ else:
 if not has_dispatch:
     print(f"LINT-FAIL {path}: REQUIRED workflow lost workflow_dispatch trigger")
     sys.exit(1)
-print(f"LINT-OK {path}: REQUIRED + dispatchable")
+has_schedule = ((triggers or {}).get("schedule") is not None) if isinstance(triggers, dict) else ("schedule" in triggers if isinstance(triggers, list) else False)
+if not has_schedule:
+    print(f"LINT-FAIL {path}: REQUIRED factory workflow lost its schedule trigger (nightly/scheduled factory would silently stop)")
+    sys.exit(1)
+print(f"LINT-OK {path}: REQUIRED + dispatchable + scheduled")
 PY
   fi
 done

@@ -141,6 +141,9 @@ if [ "$VARIANT" = "mechanics" ]; then
   emit mechanics "model_accept_rc_${RC}" "\"model\":\"$MODEL\",\"ok_text\":${OK1}"
   if [ "$RC" -ne 0 ] || [ "$OK1" = "0" ]; then
     echo "MECHANICS: model '$MODEL' not usable (rc=$RC ok_text=$OK1)"; tail -3 "$DIR/turn-m1.err" 2>/dev/null
+    # Round-11 (P3): the evidence row is emitted above; the JOB must go red
+    # so a zero-evidence-green bench leg is impossible.
+    exit 1
   fi
   echo "MECHANICS DONE ip=$IP model=$MODEL"
   exit 0
@@ -195,7 +198,9 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # never miscounted as pool exhaustion.
     emit session preflight_failed "\"preflight_rc\":$PRC,\"ok_text\":$POK"
     echo "SESSION_PREFLIGHT_FAILED variant=$VARIANT model=$MODEL rc=$PRC ok_text=$POK (no free-limit event — CLI/timeout failure)"
-    exit 0
+    # Round-11 (P3): evidence row emitted; the leg goes red — a CLI/timeout
+    # failure mislabeled as a clean run is the zero-evidence-green bug.
+    exit 1
   fi
   if [ "$PRE_EXHAUSTED" = "0" ]; then
     emit session preflight_clean "\"pre_rc\":$PRC,\"turn_s\":$(( P1T - P0T ))"

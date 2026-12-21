@@ -153,8 +153,13 @@ write_telemetry_sidecar() {
 }
 
 # ---------------------------------------------------------------------------
-# SOE guard: count in-flight jobs for this repo; defer (exit 0) when the
-# factory's safe-operating concurrency is already saturated.
+# SOE guard: count in-flight jobs for this repo; defer when the factory's
+# safe-operating concurrency is already saturated.
+# Blind-Critic round-11 (P3): the defer paths used `exit 0`, which KILLS a
+# calling shell under `if soe_guard; then ...` and makes `x=$(soe_guard)`
+# look like a clean pass (fail-open under command substitution). Defers now
+# RETURN 1 (message to stderr); top-level callers that want a clean exit
+# use `soe_guard || exit 0` explicitly.
 # ---------------------------------------------------------------------------
 soe_guard() {
   # Args: max_inflight (default 16)
@@ -170,22 +175,22 @@ soe_guard() {
   local max="${1:-16}" repo="${GITHUB_REPOSITORY:-}" inflight
   case "$max" in ''|*[!0-9]*|0) echo "::error::SOE guard: invalid max '$max'"; return 2 ;; esac
   if [ -z "$repo" ]; then
-    echo "::notice::SOE guard: GITHUB_REPOSITORY unset — FAIL-CLOSED: deferring this cycle."
-    exit 0
+    echo "::notice::SOE guard: GITHUB_REPOSITORY unset — FAIL-CLOSED: deferring this cycle." >&2
+    return 1
   fi
   inflight=0
   for status in in_progress queued waiting requested pending; do
     n="$(gh api "repos/${repo}/actions/runs?status=${status}&per_page=1" --jq '.total_count' 2>/dev/null || echo NA)"
     case "$n" in
       ''|*[!0-9]*)
-        echo "::notice::SOE guard: count unreadable for status=${status} — FAIL-CLOSED: deferring this cycle to the next cron heartbeat."
-        exit 0 ;;
+        echo "::notice::SOE guard: count unreadable for status=${status} — FAIL-CLOSED: deferring this cycle to the next cron heartbeat." >&2
+        return 1 ;;
     esac
     inflight=$(( inflight + n ))
   done
   if [ "$inflight" -ge "$max" ]; then
-    echo "::notice::SOE guard: ${inflight} in-flight runs >= ${max}; deferring this cycle to the next cron heartbeat."
-    exit 0
+    echo "::notice::SOE guard: ${inflight} in-flight runs >= ${max}; deferring this cycle to the next cron heartbeat." >&2
+    return 1
   fi
   echo "SOE guard: ${inflight} in-flight (< ${max}); proceeding."
 }

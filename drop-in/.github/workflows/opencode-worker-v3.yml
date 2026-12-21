@@ -76,6 +76,11 @@ jobs:
     outputs:
       base_sha: ${{ steps.base.outputs.base_sha }}
       role_id: ${{ steps.resolve.outputs.role }}
+      # Round-11 (P2): hard-stop failures BEFORE the session (model off
+      # allowlist, lease lost, unmapped schedule) still exported a pristine
+      # tree patch on !cancelled and published an empty/default-lane cycle.
+      # The gate jobs now require the session to have actually STARTED.
+      session_started: ${{ steps.session.outputs.session_started }}
     steps:
       - name: Checkout native integration branch (disposable, no persisted creds)
         uses: actions/checkout@v4
@@ -130,7 +135,12 @@ jobs:
           export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
           export GIT_CONFIG_VALUE_0="${AUTH}"
           unset AUTH
-          bash .github/scripts/claim_task.sh claim "lane-${ROLE_ID}-cycle-${GITHUB_RUN_ID}"
+          bash .github/scripts/claim_task.sh claim "lane-${ROLE_ID}"
+          # Round-11 (P2): the lease id is the STABLE per-lane task — the
+          # old `lane-<role>-cycle-<run_id>` key was unique per run, so two
+          # simultaneous same-lane runs BOTH acquired leases and the claimed
+          # mutex never actually contended. Same-run re-runs are handled by
+          # the idempotent own-orphan re-claim in claim_task.sh.
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -150,6 +160,10 @@ jobs:
 
       - name: Install OpenCode v2 CLI
         run: |
+          # Round-11 (P3): pipefail — a failed curl piped into bash fed it
+          # EMPTY input, bash exited 0, and the step went green with no CLI
+          # installed (the failure only surfaced at session time).
+          set -o pipefail
           curl -fsSL https://opencode.ai/v2/install | bash
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -166,6 +180,7 @@ jobs:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
       - name: Run Gen-3.5 lane worker session (NO credentials in the model env)
+        id: session
         # Engine contract: run_worker.sh --session-only runs the OpenCode
         # session on the claimed lane and leaves the working tree. It must
         # scrub any inherited *_TOKEN/GH_* env before spawning opencode.
@@ -182,7 +197,27 @@ jobs:
           SOE_MAX_INFLIGHT: '16'
         run: |
           bash .github/scripts/workflow_lint.sh
+          # round-11 (P2): recorded as the job output BEFORE the engine call —
+          # pre-session hard stops (lint/model/lease) leave it unset and the
+          # gate jobs refuse to publish an empty cycle for them.
+          echo "session_started=1" >> "$GITHUB_OUTPUT"
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_worker.sh --session-only
+
+      - name: Release the lease on pre-publish failure (fail-closed hygiene)
+        # Round-11 (P2): a session-step failure orphaned the lane lease for
+        # the full 220-min TTL. Release it here (own-run ownership path) so
+        # the next cycle is not blocked. On GREEN the publish job's engine
+        # step releases it — both paths are idempotent.
+        if: ${{ failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="${AUTH}"
+          unset AUTH
+          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID}" || true
 
       - name: Export session patch (DATA only — scout harness excluded)
         if: ${{ !cancelled() }}
@@ -218,7 +253,7 @@ jobs:
     # runs on its OWN disposable runner with ZERO tokens in the whole job;
     # the publish job below gets a FRESH runner.
     needs: session
-    if: ${{ !cancelled() && needs.session.outputs.base_sha != '' }}
+    if: ${{ !cancelled() && needs.session.outputs.base_sha != '' && needs.session.outputs.session_started == '1' }}
     # P1-R10: an honest free-limit session exit still ships its partial
     # patch — the gate runs on !cancelled, not the default success().
     runs-on: ubuntu-latest
@@ -297,7 +332,7 @@ jobs:
 
   publish:
     needs: [session, gate]
-    if: ${{ !cancelled() && needs.gate.result == 'success' }}
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.session.outputs.session_started == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -364,7 +399,7 @@ jobs:
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
           PUBLISH_PHASE: '1'
           LANE_GATE_ALREADY_PASSED: '1'
-          ROLE_ID: ${{ needs.session.outputs.role_id || 'audio' }}
+          ROLE_ID: ${{ needs.session.outputs.role_id }}
         run: |
           # Engine contract: run_worker.sh --publish-only publishes with
           # --force-with-lease onto the lane branch, writes telemetry,

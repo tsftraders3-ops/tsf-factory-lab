@@ -84,7 +84,10 @@ lease_owner_run_id() { # lease_owner_run_id <sha> -> run id from the ANCHORED le
 }
 lease_nonce() { # lease_nonce <sha> -> the per-claim nonce from the lease message
   local sha="$1"
-  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="nonce"){print $(i+1); exit}}'
+  # Round-11 (P3): anchored to a UUID-shaped token — a task literally named
+  # 'nonce' made the old first-'nonce'-token scan return 'by' (derivable
+  # from the task name alone, defeating release authorization).
+  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="nonce" && $(i+1) ~ /^[0-9a-fA-F][0-9a-fA-F-]{7,}$/){print $(i+1); exit}}'
 }
 
 is_full_sha() { # is_full_sha <s> -> 0 iff a 40-hex full SHA (guards bogus rev-parse output)
@@ -248,7 +251,9 @@ do_release() {
     # break-glass only: no SHA observed, plain delete accepted explicitly.
     # Blind-Critic round-5: a failed break-glass delete is a FAILURE.
     if git push origin --delete "$(lease_ref "$task")" >/dev/null 2>&1; then
-      echo "RELEASED factory/leases/$task (FORCE_RELEASE, SHA-unverified)"
+      # Round-11 (P3): labeled UNVERIFIED — break-glass must be greppable
+      # apart from ownership-verified releases in the logs.
+      echo "RELEASED factory/leases/$task (FORCE_RELEASE, unverified — break-glass)"
     else
       echo "::warning::factory/leases/$task force delete failed" >&2
       return 1
@@ -263,7 +268,7 @@ do_release() {
 }
 
 do_sweep() {
-  local ref age sha stale=0 unreadable=0
+  local ref age sha stale=0 unreadable=0 failed=0
   LSOUT="$(git ls-remote origin "$LEASE_PREFIX/*")" || {
     echo "::error::sweep aborted — ls-remote transport failure (fail-closed, nothing deleted)" >&2
     return 1
@@ -278,9 +283,21 @@ do_sweep() {
       unreadable=$((unreadable+1)); continue  # never delete what we cannot read
     fi
     if [ "$age" -gt "$TTL_MINUTES" ]; then
-      expected_value_delete "$ref" "$sha" && { echo "SWEPT $ref (age ${age}m)"; stale=$((stale+1)); } || true
+      # Round-11 (P3): delete failures are COUNTED and fail the sweep —
+      # `|| true` swallowed persistent auth/transport failures and reported
+      # a green "sweep complete" while stale leases stayed.
+      if expected_value_delete "$ref" "$sha"; then
+        echo "SWEPT $ref (age ${age}m)"; stale=$((stale+1))
+      else
+        echo "::warning::sweep: stale delete FAILED for $ref (age ${age}m) — counted" >&2
+        failed=$((failed+1))
+      fi
     fi
   done
+  if [ "${failed:-0}" -gt 0 ]; then
+    echo "::error::sweep complete: $stale released, $unreadable unreadable (skipped), ${failed} DELETE FAILURES — stale leases remain" >&2
+    return 1
+  fi
   echo "sweep complete: $stale stale lease(s) released, $unreadable unreadable (skipped, fail-closed)"
 }
 

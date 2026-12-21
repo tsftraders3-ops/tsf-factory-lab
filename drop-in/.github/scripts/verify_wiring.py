@@ -273,15 +273,31 @@ def _segments(tok: str) -> list[str]:
 HUMP_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z][a-z]*|[a-z]+|\d+")
 
 
+# Round-11 (P2): ordinary English words that merely START with a fragment
+# ("demonstrate" starts with "demo", "stubborn" with "stub") — exempted from
+# the fragment-PREFIX test, together with their inflections via _stems.
+ORDINARY_PREFIX_WORDS = {
+    "demonstrate", "demonstration", "demonstrative", "demolish",
+    "demolition", "demote", "demotion", "demography", "democrat",
+    "stubborn", "stubbornness", "stubble", "stubbed",
+    "mockery", "mockernut", "mockingbird",
+    "scaffolding", "scaffold", "scaffolded",
+    "dummying", "fakement",
+}
+ORDINARY_STEMS = {w for word in ORDINARY_PREFIX_WORDS for w in _stems(word)}
+
+
 def scan_identifier_tokens(code: str):
     """Yield identifier tokens where a placeholder fragment appears —
     (a) as a SEGMENT of a compound identifier (stubPlayer, FakeLyrics,
     DEMO_CATALOG -> [DEMO, CATALOG], StubbedPlayer -> stem 'stub',
     MockingPlayer -> stem 'mock'), or (b) as a bare CAPITALIZED fragment
-    type (class Fake / val x: Stub / DEMO). Lowercase single words
-    (stubbed, demo, fake — ordinary English) stay unflagged; the exact
-    Material3 composable Scaffold/scaffold is exempt. Comments/strings are
-    already stripped by the caller."""
+    type (class Fake / val x: Stub / DEMO), or (c) — round-11 — a
+    fragment-PREFIXED compound of ANY case shape (fakeplayer,
+    fakeplayerInstance, myFakeplayer, demoplayer), with ordinary English
+    words (demonstrate/stubborn/...) exempt. Lowercase single words that are
+    not compounds stay unflagged; the exact Material3 composable
+    Scaffold/scaffold is exempt. Comments/strings are already stripped."""
     tok_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
     frag_set = {f.lower() for f in FRAGMENTS}
     for m in tok_re.finditer(code):
@@ -294,30 +310,69 @@ def scan_identifier_tokens(code: str):
         segments = _segments(tok)
         if not segments:
             continue
+        low = tok.lower()
+        # ordinary-English exemption (round-11): applies ONLY to the
+        # fragment-PREFIX tests below (stubborn/demonstrate...), never to
+        # the exact-fragment checks (a bare `Stub` type stays flagged).
+        tok_stems = set(_stems(low))
         if len(segments) >= 2:
             stems = [c for s in segments for c in _stems(s)]
             if any(s in frag_set for s in stems):
                 yield m.start(), tok
+                continue
+            # round-11 (P2): per-segment fragment-PREFIX test — a compound
+            # segment like Fakeplayer/demoCount/fakeplayer starts with a
+            # fragment and continues with a plausible compound remainder.
+            # Ordinary English (stubborn/demonstrate) is exempt via stems.
+            for seg in [s.lower() for s in segments]:
+                if set(_stems(seg)) & ORDINARY_STEMS:
+                    continue
+                for f in frag_set:
+                    if seg.startswith(f) and len(seg) > len(f) + 2:
+                        yield m.start(), tok
+                        break
+                else:
+                    continue
+                break
             continue
         # single segment (Blind-Critic round-5): flag if the WHOLE identifier
         # is an exact capitalized fragment (Fake, DEMO, MOCK) OR a
         # fragment-prefixed compound written without the CamelCase hump
-        # (Fakeplayer, Democatalog) OR a plural/verb form of a fragment
-        # (Fakes, Stubbed -> stem 'stub'). Lowercase ordinary words stay
-        # exempt; the Material3 Scaffold carve-out stays exempt.
-        low = tok.lower()
+        # (Fakeplayer, Democatalog, fakeplayer — round-11 extends the prefix
+        # test to ALL case shapes) OR a plural/verb form of a fragment
+        # (Fakes, Stubbed -> stem 'stub').
         if tok[0].isupper():
             if low in frag_set or any(c in frag_set for c in _stems(tok)):
                 yield m.start(), tok
                 continue
-            for f in frag_set:
-                if low.startswith(f) and len(low) > len(f):
-                    yield m.start(), tok
-                    break
+        # round-11 (P2): lowercase-concat compounds — the prefix test now runs
+        # for every case shape (fakeplayer, fakeplayerInstance, demoplayer),
+        # with the ORDINARY_STEMS exemption for ordinary English words.
+        if tok_stems & ORDINARY_STEMS:
+            continue
+        for f in frag_set:
+            if low.startswith(f) and len(low) > len(f) + 2:
+                yield m.start(), tok
+                break
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    contract = json.loads(path.read_text(encoding="utf-8"))
+    # Blind-Critic round-11 (P2): a hollowed contract (bad edit/merge
+    # truncation -> {} or missing sections) passed the gate GREEN with
+    # both directions of the gate switched off — inconsistent with the
+    # fail-closed posture everywhere else. Required top-level keys must
+    # be present and non-empty.
+    if not isinstance(contract, dict):
+        raise ValueError("wiring contract is not a JSON object")
+    required_nonempty = ("forbidden_symbols", "required_bindings",
+                         "required_manifest_services", "scan_roots")
+    hollow = [k for k in required_nonempty if not contract.get(k)]
+    if hollow:
+        raise ValueError(
+            f"wiring contract is hollow — missing/empty: {hollow} "
+            f"(a truncated contract must never gate green)")
+    return contract
 
 
 def _allowed(rel: str, allow: set) -> bool:
@@ -453,11 +508,21 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
 # (round-10 P2: supertype `class C : Base()` over-accepts) — type positions
 # are covered by call/mention usage modes instead.
 _VALUE_CONTEXT_PREV = {
-    "=", "return", "else", "->", ",", "(", "[",
+    "=", "+=", "-=", "*=", "/=", "%=",
+    "return", "else", "->", ",", "(", "[",
     "by", "in", "is", "as", "to", "until", "downTo", "step",
     "&&", "||", "?:", "return@",
 }
-_TOKEN_RE = re.compile(r"&&|\|\||\?:|->|::|return@\w+|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[^\s]")
+# Round-11 (P1): multi-character operators are single tokens — the old
+# tokenizer split `==` into two `=` tokens so the SECOND `=` became the
+# prev-token and `x == TsfStore(kv)` satisfied a construction binding.
+# Compound ASSIGNMENTS (+= -= *= /= %=) are value contexts; COMPARISONS
+# (== != >= <=) and ranges (..) are NOT.
+_TOKEN_RE = re.compile(
+    r"==|!=|>=|<=|\+=|-=|\*=|/=|%=|\.\."
+    r"|&&|\|\||\?:|->|::|return@\w+"
+    r"|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[^\s]"
+)
 
 
 def _construction_in_value_context(code: str, symbol: str) -> bool:
@@ -572,7 +637,13 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
         return [f"manifest missing: {manifest_path}"]
     text = manifest_path.read_text(encoding="utf-8", errors="ignore")
     if "android:" in text and "xmlns:android" not in text:
-        text = text.replace(">", ' xmlns:android="http://schemas.android.com/apk/res/android">', 1)
+        # Round-11 (P3): inject into the first <manifest ...> START TAG —
+        # the old after-first-'>' insert corrupted fragments whose prolog
+        # (<?xml ...?> or a comment) contained '>'.
+        import re as _re
+        text = _re.sub(r"<manifest\b",
+                       '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+                       text, count=1)
     try:
         root = ET.fromstring(text)
     except ET.ParseError as e:
@@ -1114,6 +1185,81 @@ class SelfTest(unittest.TestCase):
             # real: enabled service inside application — counts
             mp.write_text(base % '<service android:name=".PlaybackService"/>', encoding="utf-8")
             self.assertEqual(check_manifest_services(mp, contract), [])
+
+    def test_comparison_operators_reject_compound_assignments_accept(self):
+        # Round-11 (P1): `x == TsfStore(kv)` previously satisfied a
+        # construction binding (the tokenizer split == into two = tokens);
+        # compound assignments remain value contexts.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            def ctx(body):
+                target = Path(td) / "C.kt"
+                target.write_text(body, encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                return check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertNotEqual(ctx("object C { fun f() { flag == TsfStore(kv) } }\n"), [],
+                                "== comparison must NOT satisfy a construction binding")
+            self.assertNotEqual(ctx("object C { fun f() { flag >= TsfStore(kv) } }\n"), [],
+                                ">= comparison must NOT satisfy a construction binding")
+            self.assertEqual(ctx("object C { var t = 0; fun f() { t += TsfStore(kv) } }\n"), [],
+                             "+= compound assignment IS a value context")
+    def test_lowercase_concat_and_prefix_evasions_flagged(self):
+        # Round-11 (P2): fakeplayer / fakeplayerInstance / demoplayer /
+        # myFakeplayer evaded the scanner; ordinary English stays exempt.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "val a = fakeplayer()\n"
+                "val b = fakeplayerInstance()\n"
+                "val c = demoplayer()\n"
+                "val d = myFakeplayer()\n"
+                "val e = demonstrate()\n"
+                "val f = stubborn()\n",
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [],
+                                             "forbidden_patterns": [], "allow_paths": []})
+            hits = {v["snippet"] for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")}
+            for tok in ("fakeplayer", "fakeplayerInstance", "demoplayer", "myFakeplayer"):
+                self.assertIn(tok, hits, f"{tok} must be flagged")
+            for tok in ("demonstrate", "stubborn"):
+                self.assertNotIn(tok, hits, f"{tok} (ordinary English) must stay exempt")
+
+    def test_hollow_contract_rejected(self):
+        # Round-11 (P2): a truncated/hollow contract must never gate green.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            prev = Path.cwd()
+            import os
+            os.chdir(td)
+            try:
+                Path(".github/factory").mkdir(parents=True, exist_ok=True)
+                Path(".github/factory/wiring-contract.json").write_text("{}", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_contract(Path(".github/factory/wiring-contract.json"))
+            finally:
+                os.chdir(prev)
+
+    def test_typed_null_host_patterns_caught(self):
+        # Round-11 (P2): `val journeyHost: Host? = null` evaded the
+        # name=value null-host patterns (typed Kotlin declarations).
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "val journeyHost: Host? = null\n"
+                "fun f(playbackHost: Host? = null)\n",
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [],
+                                             "forbidden_patterns": [
+                                                 r"journeyHost\s*(?::[^=\n]*)?=\s*null",
+                                                 r"playbackHost\s*(?::[^=\n]*)?=\s*null"],
+                                             "allow_paths": []})
+            hits = [v for v in vs if v["rule"].startswith("FORBIDDEN_PATTERN")]
+            self.assertEqual(len(hits), 2, "typed null-host declarations must both be flagged")
 
     def test_ownership_dynamic_includes_fail_closed(self):
         # Round-9 (P2): literal-only include parsing passed dynamic module
