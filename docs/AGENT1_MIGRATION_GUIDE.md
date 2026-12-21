@@ -1,8 +1,20 @@
-# AGENT-1 MIGRATION GUIDE — Gen-2 → Gen-3 Rollout
+# AGENT-1 MIGRATION GUIDE — Gen-2 → Gen-3.5 Rollout
 
 **For the production repo `mua47105-hue/TSF-MUSIC` (`native-kotlin-compose`).**
 Every step is independently revertible; no step requires trusting two things at
 once. Read `GEN3_ARCHITECTURE.md` first — this guide only sequences it.
+
+**Gen-3.5 changes vs the Gen-3 guide (2026-12-21 hardening pass):** strict
+model allowlist (deepseek#max primary / muse-ember co-primary ONLY — the
+5-model ring is retired, zero-downgrade rule enforced by
+`assert_t1t2_model` in every session workflow); leases are NON-BRANCH refs
+(`refs/factory/leases/`) with ownership-checked release + expected-value
+deletes; the wiring gate is bidirectional (positive `required_bindings` +
+future-placeholder identifier tokens, comments/strings stripped, XML-true
+manifest) and runs BEFORE publication; the orchestrator engine gains a
+MERGE_PHASE/PUBLISH_PHASE split; workers map schedule→lane explicitly;
+scout sub-agents (read-only muse/hy4) are available to every session;
+telemetry gains `rework_cost_min` + `invariant_delta_per_100k_tokens`.
 
 ---
 
@@ -15,7 +27,10 @@ once. Read `GEN3_ARCHITECTURE.md` first — this guide only sequences it.
 3. Add `workflow_lint.sh` (from `drop-in/.github/scripts/`) and wire it as a
    required step at the TOP of every existing factory workflow run step
    (`bash .github/scripts/workflow_lint.sh`), plus to `android-kotlin.yml` on
-   push. **Revert: delete the step.** This alone kills the silent-trigger
+   push. Gen-3.5: the linter now checks structure (jobs/runs-on/steps), cron
+   field sanity, duplicate keys, and the REQUIRED-workflow list — set
+   `REQUIRED_WORKFLOWS` to the post-migration workflow paths.
+   **Revert: delete the step.** This alone kills the silent-trigger
    failure class (live-observed twice in the lab: invalid YAML disables
    dispatch with a misleading 422).
 
@@ -35,11 +50,15 @@ once. Read `GEN3_ARCHITECTURE.md` first — this guide only sequences it.
 
 1. Add `.github/factory/wiring-contract.json` (drop-in) seeded with the
    current known-placeholder list (`DemoCatalog`, `FeatureCoreScaffold`,
-   `FeatureAiScaffold`, null-host patterns). Expect it to FAIL immediately —
-   that is the point: it is measuring the existing #33/#34/#44 debt.
+   `FeatureAiScaffold`, null-host patterns) AND the positive
+   `required_bindings` (real production impls that must appear in
+   `TsfContainer`/`TsfApplication`). Expect it to FAIL immediately —
+   that is the point: it is measuring the existing #33/#34/#44 debt
+   (17 symbol hits + 3 identifier hits on the real tree, live-measured).
 2. Add `verify_wiring.py` and run it in the orchestrator as a
    **non-blocking** step first (log-only) for 3 days to calibrate false
-   positives; then flip to blocking for publication. **Rollback: flip the
+   positives; then flip to blocking — BEFORE the publish step (Gen-3.5
+   order: merge → gate → publish; see R4). **Rollback: flip the
    step back to non-blocking (one line).**
 3. Ship the androidTest smoke suite seed
    (`drop-in/native/app/src/androidTest/.../SmokeStartupTest.kt`) — with ONE
@@ -59,12 +78,19 @@ once. Read `GEN3_ARCHITECTURE.md` first — this guide only sequences it.
    instead of QA-discovered P1s.
 4. **Rollback: remove the role from lanes.json; the lane branch can stay.**
 
-## Phase R4 — Merge-train batching + crediting split (orchestrator, 1 day)
+## Phase R4 — Merge-train batching + gate-before-publish (orchestrator, 1 day)
 
-1. Patch `run_orchestrator.sh`: merge all path-disjoint green lanes first,
-   run ONE combined Gradle+invariant gate, and only fall back to per-lane
-   gates when the batch gate fails (bisect). Expected effect (measured):
-   up to 4 gates/cycle → 1–2; saves 15–40 runner-minutes per cycle.
+1. Patch `run_orchestrator.sh` into TWO phases (Gen-3.5 engine contract):
+   - `MERGE_PHASE=1`: merge all path-disjoint green lanes, run ONE combined
+     Gradle+invariant gate, and LEAVE the merged tree unpublished (write the
+     merged SHA to GITHUB_ENV for the gate step);
+   - `PUBLISH_PHASE=1` (`--publish-only`): the push/tag/release/ledger side —
+     only invoked by the workflow AFTER the Integration Contract Gate passed
+     on the merged tree. Fall back to per-lane gates when the batch gate
+     fails (bisect).
+   Expected effect (measured): up to 4 gates/cycle → 1–2; saves 15–40
+   runner-minutes per cycle; and the wiring gate is now a real pre-publish
+   blocker instead of post-hoc decoration.
 2. Patch `verify_invariants.py`: emit `module_verified` (current semantics)
    and `app_verified` (IDs credited only by `:app` tests / androidTest) as
    separate telemetry; do NOT change gate semantics yet.
@@ -73,20 +99,34 @@ once. Read `GEN3_ARCHITECTURE.md` first — this guide only sequences it.
    climbs).
    **Rollback: revert the single orchestrator commit; batching is internal.**
 
-## Phase R5 — Scale-out + model ring (when telemetry says so)
+## Phase R5 — Scale-out + strict allowlist (when telemetry says so)
 
 Preconditions: R1's ledger shows worker-queue utilization > 70% sustained
-(i.e., the 3–4 workers are actually quota-fed, not starved) AND E4b-style
-session-scale 429 curve has been sampled in production telemetry.
+(i.e., the 3–4 workers are actually quota-fed, not starved) AND the E4c-style
+session-scale reality has been sampled in production telemetry.
+
+**Gen-3.5 reality check (E4c live evidence, 2026-12-21):** the anonymous free
+tier on Actions runner IPs sustained only ≈1–2 concurrent REAL sessions at
+busy hours (14 concurrent session attempts: 3 green, 11 instant
+free-limits). The scale-out posture is therefore: keep ≤2 concurrent model
+sessions per repo until nightly telemetry says otherwise, and treat
+additional lanes as QUEUE depth, not as concurrent session count.
 
 1. Add the `db-search` worker role (4th lane) — allowed_paths
    `native/core/database/` + `native/core/search/`.
-2. Append `factory_common_v3_additions.sh` to `factory_common.sh`: model ring
-   (5 models), jitter (0–300 s before chain dispatch), telemetry sidecars.
-3. Add `claim_task.sh` claims ONLY after observing two workers colliding on
-   one lane's queue (the lease ref is the mutex; sweep via hygiene).
+2. Append `factory_common_v3_additions.sh` to `factory_common.sh`:
+   **strict allowlist + zero-downgrade rule** (`assert_t1t2_model` for every
+   session; `strict_failover` deepseek→muse-ember exactly once, then STOP),
+   jitter (0–300 s before chain dispatch), telemetry sidecars,
+   fail-closed `soe_guard`, and `write_scout_agent` for read-only sub-agent
+   delegation (muse preferred / hy4 secondary).
+3. Add `claim_task.sh` claims when two workers collide on one lane's queue —
+   Gen-3.5 leases are NON-BRANCH refs (`refs/factory/leases/<task>`):
+   atomic CAS (push-rejection), ownership-checked release, expected-value
+   sweep deletes, invisible to `git branch -r`, never fire `on: push`
+   (all live-verified in the lab). Sweep via hygiene.
 4. Stay at 4 workers + integration + QA + orchestrator = ≤ 7 concurrent
-   factory jobs; SOE cap 16 stays enforced by `soe_guard`.
+   factory jobs; SOE cap 16 stays enforced by the fail-closed `soe_guard`.
    **Rollback: drop the extra role; nothing else depends on it.**
 
 ## Never do these (hard rules from the policy audit)
@@ -96,16 +136,25 @@ session-scale 429 curve has been sampled in production telemetry.
   80/min, 500/h — margin required).
 - Do not merge any change that weakens verification (anti-cheat, invariant
   crediting, wiring gate) to "speed things up" — throughput is bought with
-  batching/ring/jitter, never with weaker gates.
+  batching/allowlist-failover/jitter, never with weaker gates.
+- Do not route a session to any model outside the strict allowlist
+  (deepseek#max | muse-ember primaries; muse/hy4 read-only scouts) —
+  `assert_t1t2_model` exists to make this mechanically impossible.
 - Do not edit the reference repos (`ranigain2-web/...`) — read-only forever.
 
 ## Verification checklist (post-migration day 7)
 
-- [ ] `workflow_lint.sh` green on all workflows; heartbeat zero misses.
-- [ ] `verify_wiring.py --selftest` green; gate blocking; `WIRING GATE: PASS`
-      on the next orchestrator publish.
-- [ ] androidTest smoke suite green on API 36 headless emulator in tester run.
-- [ ] Ledger rows present for ≥ 7 days; regression report clean.
+- [ ] `workflow_lint.sh` green on all workflows (structure + REQUIRED list);
+      heartbeat zero misses, zero duplicate P0s.
+- [ ] `verify_wiring.py --selftest` green (21 tests); gate blocking BEFORE
+      publish; `WIRING GATE: PASS` on the next orchestrator publish.
+- [ ] androidTest smoke suite green on API 36 headless emulator in tester run;
+      the JVM Compose-Semantics screen-wiring pattern copied per screen with
+      REAL assertions (the shipped template is @Ignore'd by design).
+- [ ] Ledger rows present for ≥ 7 days; regression report clean;
+      `rework_cost_min` and `invariant_delta_per_100k_tokens` populated.
 - [ ] One wiring bug (#33/#34/#44/#45 class) closed pre-merge by the gate.
 - [ ] Orchestrator cycle wall-clock reduced (expect p50 17.6m → ≤ 12m with
       batching; telemetry proves it or reverts it).
+- [ ] Lease race drill: two concurrent `claim_task.sh claim` on one task →
+      exactly one CLAIMED (run in a scratch repo first).

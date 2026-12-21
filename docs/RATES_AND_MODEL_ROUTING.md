@@ -49,15 +49,25 @@ assert_model_allowlisted`, wired into every factory workflow):**
 and exits honestly. A weaker model corrupting code is rework debt that costs
 more than the wait.
 
-**[LIVE] Why the co-primary failover is REAL redundancy (E4c pool probes,
-2026-12-21, `e4c-wave2` runs 50751551377):** after a deepseek session died
-free-limited, immediate single-turn probes of `muse-ember-1.1-free` on the
-SAME runner IP were CLEAN (2/2, rc=0, ok_text=1); the mirror experiment
-(muse dies → deepseek probed) was also CLEAN (2/2). **The two families have
-independently-measured quota pools** — the allowlist failover is not a
-paper redundancy. (The same-IP control probe of the dead model was also
-clean ~100 s later: the lockout applies to sustained sessions, not to
-single-turn probes — see §3.)
+**[LIVE, honestly revised after Blind-Critic round-2 proved the confound]**
+The first pool experiment (single-turn probes of the co-primary after the
+primary's death — clean 2/2 in both directions, run 50751551377) could NOT
+support a pool-independence conclusion, because single-turn calls are the
+invocation shape that measurably does not free-limit at all. The re-run
+(e4c-pool2, run 50757137842, 2026-12-21 ~08:08 UTC) used the SAME
+sustained-session shape that killed the primary — and the honest result:
+**the switch model's sustained probe ALSO died free-limited, in both
+directions** (deepseek dies → muse sustained probe 429s at 2 s; muse dies →
+deepseek sustained probe 429s at 5 s; the same-model sustained controls also
+429'd). **Conclusion (revised):** at busy hours the anonymous free tier
+throttles the sustained-session shape across BOTH allowlist models —
+session-scale pool independence is NOT established, and the co-primary
+failover is not a busy-hour session rescue. What IS measured: single-turn
+relief on either family (useful for probes/heartbeats), and the correct
+busy-hour posture is exactly the zero-downgrade rule: checkpoint cleanly,
+honor `retryAfterMs` (~60–73 min), exit honestly, retry next cron window.
+Pool independence may still hold at off-peak hours (E4b's 60/60 clean at
+04:20); a nightly re-run of the e4c-pool harness will measure it.
 
 **[LIVE] The allowlist models pass a real qualification benchmark (E7,
 `tsf-music-bench-slice` run 50751554259, deterministic injected regression
