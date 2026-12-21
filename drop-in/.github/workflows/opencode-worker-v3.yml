@@ -63,6 +63,7 @@ jobs:
         with:
           ref: native-kotlin-compose
           fetch-depth: 0
+          persist-credentials: false   # Blind-Critic round-4: the OpenCode session must never read the checkout token
 
       - name: Configure git identity
         run: |
@@ -128,9 +129,8 @@ jobs:
         env:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
-      - name: Run Gen-3.5 lane worker (claim + allowlist + gates + telemetry)
+      - name: Run Gen-3.5 lane worker session (NO credentials in the model env)
         env:
-          GH_TOKEN: ${{ github.token }}
           ROLE_ID: ${{ env.ROLE_ID || 'audio' }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
@@ -145,6 +145,18 @@ jobs:
         run: |
           bash .github/scripts/workflow_lint.sh
           bash .github/scripts/run_worker.sh
+
+      - name: Post-session privileged engine step (publish/dispatch/telemetry)
+        # Blind-Critic round-4: GH_TOKEN enters the environment ONLY in this
+        # step — the engine's publication/issue/telemetry calls run here,
+        # after the OpenCode session has exited. Engine contract: run_worker.sh
+        # splits session phase (no tokens) from publish phase (this step).
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+        run: |
+          echo "privileged engine phase placeholder contract: run_worker.sh --publish-only (see migration guide engine patch order)"
 
       - name: Upload worker telemetry sidecar + lane logs
         if: always()

@@ -137,7 +137,12 @@ do_release() {
     echo "REFUSED factory/leases/$task release: ls-remote transport failure (rc=$LRRC) — lease state unknown" >&2
     return 1
   fi
-  fetch_lease "$task" || true
+  if ! fetch_lease "$task"; then
+    # Blind-Critic round-4: a stale local mirror must never be used when the
+    # fetch fails — re-reading the remote is mandatory before any delete.
+    echo "REFUSED factory/leases/$task release: lease fetch failed — state unknown (fail-closed)" >&2
+    return 1
+  fi
   local sha owner
   sha="$(lease_sha "$task")"
   if is_full_sha "$sha"; then
@@ -145,8 +150,6 @@ do_release() {
       owner="$(lease_owner_run_id "$sha")"
       me="${GITHUB_RUN_ID:-local}"
       if [ -z "$owner" ]; then
-        # Blind-Critic round-2: unparseable owner is FAIL-CLOSED (a forged or
-        # corrupt lease is not releasable without the break-glass flag).
         echo "REFUSED factory/leases/$task release: owner unparseable (set FORCE_RELEASE=1 to break glass)" >&2
         return 1
       fi
@@ -155,9 +158,19 @@ do_release() {
         return 1
       fi
     fi
-    expected_value_delete "$(lease_ref "$task")" "$sha" \
-      && echo "RELEASED factory/leases/$task (ownership verified)" \
-      || { echo "::warning::factory/leases/$task changed before release (not deleted; nothing lost)"; return 0; }
+    if expected_value_delete "$(lease_ref "$task")" "$sha"; then
+      echo "RELEASED factory/leases/$task (ownership verified)"
+    else
+      # Blind-Critic round-4: verify what actually happened before claiming
+      # anything — a failed delete is 'remote changed' OR a transport error;
+      # only a confirmed-gone remote is success.
+      if git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
+        echo "::warning::factory/leases/$task release failed and the lease is STILL PRESENT (transport error?) — not claiming success" >&2
+        return 1
+      fi
+      echo "RELEASED factory/leases/$task (already removed concurrently — verified gone)"
+      return 0
+    fi
   elif [ "${FORCE_RELEASE:-0}" = "1" ]; then
     # break-glass only: no SHA observed, plain delete accepted explicitly.
     git push origin --delete "$(lease_ref "$task")" >/dev/null 2>&1 \

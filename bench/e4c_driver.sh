@@ -147,6 +147,26 @@ if [ "$VARIANT" = "fanout" ]; then
   write_scout "$SUBAGENT_MODEL"
 fi
 if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool" ]; then
+  # Blind-Critic round-4: PRE-FLIGHT — a single-shot probe BEFORE committing
+  # the session budget distinguishes "pool already exhausted at start" from
+  # "session died mid-flight"; the metrics row records the distinction.
+  P0T="$(date +%s)"
+  timeout --signal=TERM --kill-after=10s 60s opencode run --standalone --auto --archived \
+    --format json --model "$MODEL" "Reply with exactly PRE_OK and nothing else." \
+    > "$DIR/preflight.jsonl" 2> "$DIR/preflight.err"
+  PRC=$?; P1T="$(date +%s)"
+  PM="$(parse_session "$DIR/preflight.jsonl")"
+  PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
+  POK="$(grep -c "PRE_OK" "$DIR/preflight.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
+  case "$POK" in ''|*[!0-9]*) POK=0;; esac
+  if [ "$PFL" = "1" ] || [ "$POK" = "0" ]; then
+    RETRY="$(field "$PM" "d.get('retry_after_ms')")"; case "$RETRY" in ''|None|none) RETRY="null";; esac
+    log_row "{\"kind\":\"session\",\"variant\":\"$VARIANT\",\"idx\":$IDX,\"model\":\"$MODEL\",\"status\":\"pre_exhausted\",\"free_limit\":1,\"preflight_rc\":$PRC,\"retry_after_ms\":$RETRY}"
+    echo "SESSION_PRE_EXHAUSTED variant=$VARIANT model=$MODEL — pool already dead at start (retryAfterMs=$RETRY); not burning the session budget"
+    emit session pre_exhausted ""\"pre_exhausted\":true,\"retry_after_ms\":$RETRY""
+    exit 0
+  fi
+  emit session preflight_clean "\"pre_rc\":$PRC,\"turn_s\":$(( P1T - P0T ))"
   echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
   S_T0="$(date +%s)"
   timeout --signal=TERM --kill-after=30s "$TURN_TIMEOUT_S" \

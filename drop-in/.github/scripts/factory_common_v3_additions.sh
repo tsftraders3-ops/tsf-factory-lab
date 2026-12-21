@@ -158,20 +158,31 @@ write_telemetry_sidecar() {
 # ---------------------------------------------------------------------------
 soe_guard() {
   # Args: max_inflight (default 16)
-  # Blind-Critic round-1 fix: FAIL-CLOSED. An unreadable API (gh failure,
-  # non-numeric count) is treated as SATURATED — defer this cycle — because
-  # the safe operating envelope is the constraint that matters, not the
-  # appearance of throughput. (Check-then-dispatch is still not atomic; the
-  # reservation primitive for true atomicity is the lease ref itself —
-  # documented limitation, mitigated by the serialized dispatch cadence.)
+  # Blind-Critic rounds 1-4 fixes: FAIL-CLOSED everywhere —
+  #   * empty GITHUB_REPOSITORY is a missing precondition, not a pass;
+  #   * non-numeric max is invalid, not a comparison error;
+  #   * the count uses the API's total_count per status (no 100-per-page
+  #     truncation) summed over active statuses;
+  #   * any API failure = saturated (defer).
+  # Documented limitation (unchanged): check-then-dispatch is not atomic; the
+  # reservation primitive is the lease ref. The serialized dispatch cadence
+  # (1 dispatch / 30 s sustained) is the compensating control.
   local max="${1:-16}" repo="${GITHUB_REPOSITORY:-}" inflight
-  [ -n "$repo" ] || return 0
-  inflight="$(gh api "repos/${repo}/actions/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested")] | length' 2>/dev/null || echo NA)"
-  case "$inflight" in
-    ''|*[!0-9]*)
-      echo "::notice::SOE guard: in-flight count unreadable ('${inflight:-empty}') — FAIL-CLOSED: deferring this cycle to the next cron heartbeat."
-      exit 0 ;;
-  esac
+  case "$max" in ''|*[!0-9]*|0) echo "::error::SOE guard: invalid max '$max'"; return 2 ;; esac
+  if [ -z "$repo" ]; then
+    echo "::notice::SOE guard: GITHUB_REPOSITORY unset — FAIL-CLOSED: deferring this cycle."
+    exit 0
+  fi
+  inflight=0
+  for status in in_progress queued waiting requested pending; do
+    n="$(gh api "repos/${repo}/actions/runs?status=${status}&per_page=1" --jq '.total_count' 2>/dev/null || echo NA)"
+    case "$n" in
+      ''|*[!0-9]*)
+        echo "::notice::SOE guard: count unreadable for status=${status} — FAIL-CLOSED: deferring this cycle to the next cron heartbeat."
+        exit 0 ;;
+    esac
+    inflight=$(( inflight + n ))
+  done
   if [ "$inflight" -ge "$max" ]; then
     echo "::notice::SOE guard: ${inflight} in-flight runs >= ${max}; deferring this cycle to the next cron heartbeat."
     exit 0

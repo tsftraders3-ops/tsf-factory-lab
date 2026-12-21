@@ -63,6 +63,7 @@ jobs:
         with:
           ref: native-kotlin-compose
           fetch-depth: 0
+          persist-credentials: false   # Blind-Critic round-4: the OpenCode session must never read the checkout token
 
       - name: Configure git identity
         run: |
@@ -102,6 +103,15 @@ jobs:
         env:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
+      - name: Snapshot trusted gate/lint scripts (pre-merge copies)
+        run: |
+          # Blind-Critic round-4 fix: a merged change to .github (the gate
+          # itself, the linter, the workflows) could otherwise self-certify.
+          # The merge-phase gate and lint run from THESE pre-merge copies.
+          rm -rf /tmp/trusted-github
+          cp -r .github /tmp/trusted-github
+          find /tmp/trusted-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+
       - name: Merge train (NO publish — the gate gates the merge before anything ships)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,10 +128,26 @@ jobs:
           bash .github/scripts/workflow_lint.sh
           bash .github/scripts/run_orchestrator.sh
 
-      - name: Integration Contract Gate (BLOCKS the publish — run on the merged tree)
+      - name: Integration Contract Gate (BLOCKS the publish — TRUSTED scripts, merged tree)
         run: |
-          python3 .github/scripts/verify_wiring.py --selftest
-          python3 .github/scripts/verify_wiring.py
+          # Blind-Critic round-4: the gate scripts come from the pre-merge
+          # snapshot (/tmp/trusted-github) — merged changes cannot
+          # self-certify; the CONTRACT + TREE are the merged state.
+          # Contract files are TRUSTED data: a merge train may not carry
+          # wiring-contract/lanes changes (those go through their own review
+          # lane). Diff = the train tried to modify the gate's own rules.
+          for f in factory/wiring-contract.json factory/lanes.json; do
+            if ! diff -q "/tmp/trusted-github/$f" ".github/$f" >/dev/null 2>&1; then
+              echo "::error::merge train carries a change to .github/$f — contract files are trusted data with their own review path; train rejected before publish"
+              exit 1
+            fi
+          done
+          python3 /tmp/trusted-github/scripts/verify_wiring.py --selftest
+          python3 /tmp/trusted-github/scripts/verify_wiring.py
+          bash /tmp/trusted-github/scripts/workflow_lint.sh || {
+            echo '::error::merged tree fails the trusted workflow lint — merge train rejected before publish'
+            exit 1
+          }
 
       - name: Publish + ledger append (only runs when the gate passed)
         if: success()
@@ -156,10 +182,15 @@ jobs:
             : > telemetry/ledger.jsonl
             echo "no telemetry branch yet — starting a fresh ledger"
           fi
-          # (a) cross-run sidecar download
-          for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 3 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
-            gh run download "$run" --name "worker-telemetry-*" --dir /tmp/telemetry-in 2>/dev/null || true
+          # (a) cross-run sidecar download. Blind-Critic round-4: gh's --name
+          # is EXACT matching; --pattern is the glob. Window widened to the
+          # last 10 completed worker runs — fold-side dedup makes re-folds
+          # idempotent, so a wider window costs nothing and loses nothing.
+          for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
+            gh run download "$run" --pattern "worker-telemetry-*" --dir /tmp/telemetry-in 2>/dev/null || true
           done
+          # artifacts land in per-artifact subdirectories — flatten for fold
+          find /tmp/telemetry-in -mindepth 2 -name "*.json" -exec mv {} /tmp/telemetry-in/ \; 2>/dev/null || true
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 3 worker runs (fold will be empty)'
           python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 

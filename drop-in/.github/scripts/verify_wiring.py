@@ -55,87 +55,169 @@ IDENTIFIER_EXEMPT = {"Scaffold", "scaffold"}
 
 
 def strip_comments_and_strings(text: str) -> str:
-    """Remove // comments, /* */ comments, and string literals so that a
-    placeholder mentioned in a comment or a literal never trips the gate
-    (Blind-Critic round-1 fix) and never SATISFIES a positive check."""
+    """Kotlin-aware lexical stripper (Blind-Critic round-4 fix): removes
+    line comments, NESTED block comments (Kotlin nests them), string
+    literals, RAW strings (triple-quoted), and char literals -- while
+    RETAINING interpolated code inside string templates (the interpolation
+    of a template IS code and must be scanned). Retained template
+    expressions are re-emitted as bare code; literal text is dropped."""
     out = []
     i, n = 0, len(text)
-    mode = None  # None | 'line' | 'block' | 'str'
+    mode = None  # None | line | block | str | raw | char
+    depth = 0
     while i < n:
         c = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
+        nxt2 = text[i + 2] if i + 2 < n else ""
         if mode is None:
             if c == "/" and nxt == "/":
                 mode = "line"; i += 2; continue
             if c == "/" and nxt == "*":
-                mode = "block"; i += 2; continue
+                mode = "block"; depth = 1; i += 2; continue
+            if c == '"' and nxt == '"' and nxt2 == '"':
+                mode = "raw"; i += 3; continue
             if c == '"':
                 mode = "str"; i += 1; continue
+            if c == "'":
+                mode = "char"; i += 1; continue
             out.append(c); i += 1
         elif mode == "line":
             if c == "\n":
                 out.append("\n"); mode = None
             i += 1
         elif mode == "block":
+            if c == "/" and nxt == "*":
+                depth += 1; i += 2; continue
             if c == "*" and nxt == "/":
-                mode = None; i += 2; continue
+                depth -= 1; i += 2
+                if depth == 0:
+                    mode = None
+                continue
             if c == "\n":
                 out.append("\n")
+            i += 1
+        elif mode == "raw":
+            if c == '"' and nxt == '"' and nxt2 == '"':
+                mode = None; i += 3; continue
+            if c == "$" and nxt == "{":
+                out.append(" "); i += 2
+                brace = 1
+                while i < n and brace > 0:
+                    if text[i] == "{":
+                        brace += 1
+                    elif text[i] == "}":
+                        brace -= 1
+                        if brace == 0:
+                            i += 1; break
+                    out.append(text[i]); i += 1
+                out.append(" ")
+                continue
+            if c == "$" and nxt and (nxt.isalnum() or nxt == "_"):
+                j = i + 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    out.append(text[j]); j += 1
+                i = j; continue
             i += 1
         elif mode == "str":
             if c == "\\":
                 i += 2; continue
-            if c == '"' or c == "\n":  # unterminated string ends at EOL
-                mode = None
+            if c == '"':
+                mode = None; i += 1; continue
+            if c == "$" and nxt == "{":
+                out.append(" "); i += 2
+                brace = 1
+                while i < n and brace > 0:
+                    if text[i] == "{":
+                        brace += 1
+                    elif text[i] == "}":
+                        brace -= 1
+                        if brace == 0:
+                            i += 1; break
+                    out.append(text[i]); i += 1
+                out.append(" ")
+                continue
+            if c == "$" and nxt and (nxt.isalnum() or nxt == "_"):
+                j = i + 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    out.append(text[j]); j += 1
+                i = j; continue
             i += 1
+        elif mode == "char":
+            if c == "\\":
+                i += 2
+                if i < n and text[i] == "'":
+                    mode = None
+                i += 1
+                continue
+            i += 1
+            if i < n and text[i] == "'":
+                i += 1
+            mode = None
     return "".join(out)
 
 
-def _stem(seg: str) -> str:
-    """Blind-Critic round-3 fix: StubbedPlayer/MockedRepo produce segments
-    'Stubbed'/'Mocked' — normalize stems (strip trailing ed/s/es) so verb-form
-    placeholder names are caught: stubbed->stub, mocked->mock, fakes->fake.
-    Doubled consonants are folded (stubbed -> stubb -> stub)."""
+def _stems(seg: str) -> list[str]:
+    """Blind-Critic round-3/4 fix: verb-form placeholder segments are caught
+    via English-morphology variants (StubbedPlayer -> 'stub' via consonant
+    doubling; MockingPlayer -> 'mock' via -ing strip; FakingStore -> 'fake'
+    via e-restoring: faking -> fak -> fake; FakedRepo -> fake the same way)."""
     s = seg.lower()
-    for suf in ("ed", "es", "s"):
+    out = {s}
+    for suf in ("ing", "ed", "es", "s"):
         if s.endswith(suf) and len(s) - len(suf) >= 3:
-            s = s[: -len(suf)]
+            base = s[: -len(suf)]
+            out.add(base)
+            if len(base) >= 4 and base[-1] == base[-2]:
+                out.add(base[:-1])          # stubbed -> stubb -> stub
+            out.add(base + "e")              # faking -> fak -> fake
             break
-    if len(s) >= 4 and s[-1] == s[-2]:
-        s = s[:-1]
-    return s
+    return sorted(out)
+
+
+def _segments(tok: str) -> list[str]:
+    """Blind-Critic round-4 fix: split on underscores AND acronym runs —
+    DEMO_CATALOG -> [DEMO, CATALOG], FAKE_PLAYER -> [FAKE, PLAYER],
+    MockingPlayer -> [Mocking, Player]. All-caps parts are single segments."""
+    segs: list[str] = []
+    for part in tok.split("_"):
+        if not part:
+            continue
+        if part.isupper() or part.islower():
+            segs.append(part)
+        else:
+            segs.extend(s for s in HUMP_SPLIT.findall(part) if s)
+    return [s for s in segs if s]
+
+
+HUMP_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z][a-z]*|[a-z]+|\d+")
 
 
 def scan_identifier_tokens(code: str):
     """Yield identifier tokens where a placeholder fragment appears —
-    (a) as a CamelCase SEGMENT of a compound identifier (stubPlayer,
-    FakeLyrics, INPUT_PLACEHOLDER→[INPUT,PLACEHOLDER], StubbedPlayer→
-    [stubbed]→stem 'stub'), or (b) as a bare CAPITALIZED fragment type
-    (class Fake / val x: Stub) — single-segment words that are lowercase
-    (demo/stub/fake as parameter names) stay unflagged, and the exact
+    (a) as a SEGMENT of a compound identifier (stubPlayer, FakeLyrics,
+    DEMO_CATALOG -> [DEMO, CATALOG], StubbedPlayer -> stem 'stub',
+    MockingPlayer -> stem 'mock'), or (b) as a bare CAPITALIZED fragment
+    type (class Fake / val x: Stub / DEMO). Lowercase single words
+    (stubbed, demo, fake — ordinary English) stay unflagged; the exact
     Material3 composable Scaffold/scaffold is exempt. Comments/strings are
     already stripped by the caller."""
     tok_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-    hump_split = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z][a-z]*|[a-z]+|\d+")
     frag_set = {f.lower() for f in FRAGMENTS}
     for m in tok_re.finditer(code):
         tok = m.group(0)
         if tok in IDENTIFIER_EXEMPT:
             continue
-        segments = [s for s in hump_split.findall(tok) if s]
+        segments = _segments(tok)
         if not segments:
             continue
         if len(segments) >= 2:
-            # compounds: a segment (or its verb-stem: StubbedPlayer ->
-            # [Stubbed, Player] -> stem 'stub') hits the fragment set.
-            stems = [_stem(s) for s in segments]
+            stems = [c for s in segments for c in _stems(s)]
             if any(s in frag_set for s in stems):
                 yield m.start(), tok
             continue
-        # single-segment words: only the EXACT capitalized fragment is
-        # placeholder-shaped (class Fake, val x: Stub); lowercase words
-        # (stubbed, demo, fake — ordinary English) stay unflagged, and
-        # stem-folding deliberately does NOT apply to single words.
+        # single segment: only if the WHOLE identifier is an exact
+        # capitalized fragment (Fake, DEMO, MOCK) — lowercase ordinary words
+        # are exempt; stem-folding does not apply to single words.
         if tok[0].isupper() and tok.lower() in frag_set:
             yield m.start(), tok
 
@@ -223,7 +305,17 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
         mode = binding.get("usage", "mention")
         sym = re.escape(symbol)
         if mode == "construction":
-            used = re.search(rf"\b{sym}\s*\(", code_no_imports) is not None
+            # Blind-Critic round-4: the construction must be in VALUE CONTEXT —
+            # the previous non-space character before the symbol must be an
+            # assignment, a return, or an argument/paren position, so a dead
+            # `if (false) { TsfStore(kv) }` statement (constructor as a bare
+            # expression statement) no longer satisfies the gate.
+            used = False
+            for m2 in re.finditer(rf"\b{sym}\s*\(", code_no_imports):
+                prev = code_no_imports[: m2.start()].rstrip()[-1:] if m2.start() else ""
+                if prev in ("=", "(", ",", ":", "") or code_no_imports[: m2.start()].rstrip().endswith("return"):
+                    used = True
+                    break
         elif mode == "call":
             used = re.search(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports) is not None
         else:

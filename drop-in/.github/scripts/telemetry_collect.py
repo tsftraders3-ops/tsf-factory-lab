@@ -22,6 +22,7 @@ Exit: 0 always except usage errors; `report` exit 1 when a regression alarm fire
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import sys
@@ -68,24 +69,28 @@ def append(row: dict) -> None:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
-def _row_key(row: dict) -> str:
-    """Blind-Critic round-2/3 fix: sidecar artifacts persist 14 days and are
-    re-downloaded every orchestrator cycle — re-folding the same sidecars
-    would duplicate rows forever. The dedup key is the row's identity:
-    run/role/lane/model plus its correctness fingerprint, WITHOUT ts (a
-    generation-time timestamp is not identity — rows lacking ts would
-    re-key differently every fold) and with numbers canonicalized through
-    the same enrich() normalization the ledger rows went through, so the
-    key of an incoming sidecar equals the key of its stored row."""
+def _row_key(row: dict) -> str | None:
+    """Blind-Critic rounds 2-4 fix: the dedup key = identity fields (run/role/
+    lane/model — WITHOUT ts, which is generation time, not identity) PLUS a
+    hash of the FULL correctness fingerprint (all fields except ts), so two
+    DISTINCT rows sharing identity fields (differing smoke/app_verified) no
+    longer collide. Rows missing run_id (no identity at all) return None and
+    are quarantined by the fold (warned + skipped), never silently collapsed."""
+    if row.get("run_id") in (None, ""):
+        return None
     canon = enrich({k: v for k, v in row.items() if k != "ts"})
+
     def _s(k):
         v = canon.get(k, "")
         if isinstance(v, float):
             return repr(int(v)) if v == int(v) else repr(v)
         return str(v)
-    fields = (_s("run_id"), _s("role"), _s("lane"), _s("model"),
-              _s("invariant_delta"), _s("token_total"), _s("rework_cost_min"))
-    return "|".join(fields)
+
+    identity = "|".join(_s(k) for k in ("run_id", "role", "lane", "model"))
+    fingerprint = hashlib.sha256(json.dumps(
+        {k: v for k, v in sorted(canon.items()) if k not in ("ts", "run_id", "role", "lane", "model")},
+        sort_keys=True).encode()).hexdigest()[:16]
+    return f"{identity}|{fingerprint}"
 
 
 def fold(dirpath: str, dedup: bool = True) -> int:
@@ -114,10 +119,15 @@ def fold(dirpath: str, dedup: bool = True) -> int:
             if not isinstance(row, dict):
                 bad += 1
                 continue
-            if dedup and _row_key(row) in existing_keys:
+            key = _row_key(row)
+            if key is None:
+                print(f"::warning::quarantining sidecar row without run_id (no identity): {str(row)[:120]}")
+                bad += 1
+                continue
+            if dedup and key in existing_keys:
                 continue  # already folded in a prior cycle
             append(row)
-            existing_keys.add(_row_key(row))
+            existing_keys.add(key)
             n += 1
     print(f"folded {n} new row(s) from {dirpath} (skipped {bad} bad, deduped prior-cycle rows silently)")
     return n
@@ -331,7 +341,7 @@ class SelfTest(unittest.TestCase):
 
     def test_fold_skips_scalar_and_bad_json(self):
         with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "good.json").write_text('[{"model": "m", "ts": "2026-12-21T00:00:00Z"}]')
+            (Path(td) / "good.json").write_text('[{"run_id": 7, "role": "worker", "model": "m", "ts": "2026-12-21T00:00:00Z"}]')
             (Path(td) / "scalar.json").write_text('42')
             (Path(td) / "broken.json").write_text('{oops')
             import os

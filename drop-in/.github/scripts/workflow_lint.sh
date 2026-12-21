@@ -62,6 +62,12 @@ for name, job in jobs.items():
         print(f"LINT-FAIL {path}: job '{name}' has neither 'runs-on' nor 'uses'")
         sys.exit(1)
     steps = job.get("steps")
+    if "uses" not in job:
+        # Blind-Critic round-4: a runs-on job with NO steps is a silently
+        # dead no-op workflow — required, not optional.
+        if not isinstance(steps, list) or not steps:
+            print(f"LINT-FAIL {path}: job '{name}' has no steps (dead/no-op job)")
+            sys.exit(1)
     if steps is not None and not isinstance(steps, list):
         print(f"LINT-FAIL {path}: job '{name}' steps must be a list")
         sys.exit(1)
@@ -82,7 +88,7 @@ PY
 done
 
 # REQUIRED workflows must exist and be dispatchable (config-driven, not vibes)
-REQUIRED="${REQUIRED_WORKFLOWS:-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml}"
+REQUIRED="${REQUIRED_WORKFLOWS-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml}"
 for wf in $REQUIRED; do
   if [ ! -f "$wf" ]; then
     echo "LINT-FAIL: REQUIRED workflow missing: $wf"

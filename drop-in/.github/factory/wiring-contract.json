@@ -63,13 +63,23 @@
   ],
   "scan_roots": [
     "native/app/src/main",
+    "native/core/audio/src/main",
+    "native/core/database/src/main",
+    "native/core/search/src/main",
+    "native/core/network/src/main",
+    "native/core/model/src/main",
+    "native/core/mindbeat/src/main",
+    "native/core/designsystem/src/main",
     "native/feature/core",
     "native/feature/ai"
   ],
   "allow_paths": [
     "native/feature/core/src/test/",
-    "native/feature/ai/src/test/"
+    "native/feature/ai/src/test/",
+    "native/feature/core/src/androidTest/",
+    "native/feature/ai/src/androidTest/"
   ],
   "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service — PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21).",
-  "_identifier_patterns_note": "Removed (Blind-Critic round 2): raw regex identifier patterns bypassed the scanner's calibrated CamelCase-segment logic and matched Material3's Scaffold( and ordinary identifiers (StubbedThing, Demonstrate). The verify_wiring.py segment scanner (comments/strings stripped, single-segment words exempt, Scaffold/scaffold exempt) is the single identifier authority."
+  "_identifier_patterns_note": "Removed (Blind-Critic round 2): raw regex identifier patterns bypassed the scanner's calibrated CamelCase-segment logic and matched Material3's Scaffold( and ordinary identifiers (StubbedThing, Demonstrate). The verify_wiring.py segment scanner (comments/strings stripped, single-segment words exempt, Scaffold/scaffold exempt) is the single identifier authority.",
+  "_scan_scope_note": "Round-4 fix: production sources of every :core:* module are scanned (a stub behind a core factory could previously ship unscanned); feature test source sets (both unit and androidTest) are allowlisted — legitimate test doubles there are not shipped code."
 }
