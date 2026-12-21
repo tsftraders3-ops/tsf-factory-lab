@@ -1,0 +1,53 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.4/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :core:search:preBuild UP-TO-DATE
+> Task :core:model:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :core:mindbeat:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :core:search:preDebugBuild UP-TO-DATE
+> Task :core:network:preBuild UP-TO-DATE
+> Task :core:network:preDebugBuild UP-TO-DATE
+> Task :core:network:generateDebugResources UP-TO-DATE
+> Task :core:mindbeat:processResources UP-TO-DATE
+> Task :core:search:generateDebugResources UP-TO-DATE
+> Task :core:search:packageDebugResources UP-TO-DATE
+> Task :core:network:packageDebugResources UP-TO-DATE
+> Task :core:search:processDebugNavigationResources UP-TO-DATE
+> Task :core:network:processDebugNavigationResources UP-TO-DATE
+> Task :core:network:parseDebugLocalResources UP-TO-DATE
+> Task :core:search:parseDebugLocalResources UP-TO-DATE
+> Task :core:search:generateDebugRFile UP-TO-DATE
+> Task :core:network:generateDebugRFile UP-TO-DATE
+> Task :core:network:javaPreCompileDebug UP-TO-DATE
+> Task :core:search:javaPreCompileDebug UP-TO-DATE
+> Task :core:search:preDebugUnitTestBuild UP-TO-DATE
+> Task :core:model:compileKotlin UP-TO-DATE
+> Task :core:model:compileJava NO-SOURCE
+> Task :core:model:processResources NO-SOURCE
+> Task :core:model:classes UP-TO-DATE
+> Task :core:model:jar UP-TO-DATE
+> Task :core:search:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core:search:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core:mindbeat:compileKotlin UP-TO-DATE
+> Task :core:network:compileDebugKotlin UP-TO-DATE
+> Task :core:mindbeat:compileJava NO-SOURCE
+> Task :core:mindbeat:classes UP-TO-DATE
+> Task :core:network:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core:mindbeat:jar UP-TO-DATE
+> Task :core:network:compressDebugJavaRes UP-TO-DATE
+> Task :core:network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core:search:compileDebugKotlin UP-TO-DATE
+> Task :core:search:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:search:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core:search:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core:search:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core:search:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core:search:compressDebugJavaRes UP-TO-DATE
+> Task :core:search:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :core:search:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :core:search:testDebugUnitTest
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1797858075569.json
+
+BUILD SUCCESSFUL in 21s
+31 actionable tasks: 1 executed, 30 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html

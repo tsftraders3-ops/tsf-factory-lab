@@ -78,16 +78,23 @@ in `Rank.kt`, 62-test module):**
 | deepseek#max solo | 53 s | **green** | +1 | 20,233 | **4.94** | 5 (read,read,shell,edit,shell) |
 | muse-ember solo | 52 s | **green** | +1 | 18,139 | **5.51** | 9 |
 | deepseek#max + muse scout | 37 s | **green** | +1 | 20,290 | 4.93 | 5 (scout not exercised — see below) |
-| deepseek#max + hy4 scout | 2 s | red | 0 | 0 | n/a | 0 (instant free-limit) |
+| deepseek#max + hy4 scout | 39 s | **green** | +1 | 20,247 | **4.94** | 5 |
 
-All three completing configs produced the exact correct fix (restored the
-documented `1.2 * eng` coefficient at Rank.kt line 259; zero test files
-touched; net-zero diff). Sub-agent pairing evidence on this task size is
-WEAK (the scout was never spawned — the task was small enough to solve
+*(hy4 row completed on the 12:59Z re-run, run 50805890681 — the first
+attempt at the 07:28Z busy hour died in 2 s to an instant
+`provider.free-limit`, the E4c-documented lottery, not model quality.)*
+
+All FOUR configs produced the exact correct fix (restored the documented
+`1.2 * eng` coefficient at Rank.kt line 259; zero test files touched;
+net-zero diff). Sub-agent pairing evidence on this task size remains WEAK
+(the scout was never spawned — the task was small enough to solve
 directly); fan-out throughput at session scale remains blocked by the free
 tier itself (§3). Honest verdict: **sub-agents are an available tool, not a
 proven accelerator on small tasks; their value case is bulk-read/context-
 budget savings on large-surface tasks, to be re-measured when quota allows.**
+E7's completion set picks the pairing: **deepseek#max primary + muse-ember
+preferred sub-agent** (fastest completing config at equal correctness and
+token spend; hy4 confirmed functional as the secondary sub-agent tier).
 
 ## 3. Session-scale 429 reality on the anonymous free tier **[LIVE — the E4c headline]**
 

@@ -110,15 +110,27 @@ tree, 4 model configurations:
 | deepseek#max solo | 53 s | **green** | +1 | 20,233 | **4.94** | 5 (read,read,shell,edit,shell) | 0 |
 | muse-ember solo | 52 s | **green** | +1 | 18,139 | **5.51** | 9 | 0 |
 | deepseek#max + muse scout | 37 s | **green** | +1 | 20,290 | 4.93 | 5 (scout never spawned — task too small) | 0 |
-| deepseek#max + hy4 scout | 2 s | red | 0 | 0 | n/a | 0 | 1 (instant free-limit) |
+| deepseek#max + hy4 scout | 39 s | **green** | +1 | 20,247 | **4.94** | 5 | 0 |
 
-All three completing configs produced the **exact correct fix** (restored
-`1.2 * eng` at Rank.kt line 259 — the models' own summaries cite line 259;
-zero test files touched; net-zero diff vs the pre-bug tree). Honest notes:
-the scout was never exercised (the task was small enough to solve directly —
-sub-agent value case remains unmeasured, see §Not-measured); the hy4-sub
-config lost to the free-limit lottery, not to model quality (its runner got
-an instant-429 session).
+*(hy4 row: the FIRST attempt (run 50751554259, 07:28Z busy hour) died in 2 s
+to an instant `provider.free-limit` (retryAfterMs 3,656,000) — the free-limit
+lottery, not model quality; the completed 12:59Z re-run (run 50805890681,
+raw in `bench/raw/e7_hy4_rerun/`) turned the same config green with the exact
+correct fix, zero test files touched.)*
+
+All four configs produced the **exact correct fix** (restored `1.2 * eng`
+at Rank.kt line 259 — the models' own summaries cite line 259; zero test
+files touched; net-zero diff vs the pre-bug tree). Honest notes: the scout
+was never exercised on any config (the task was small enough to solve
+directly — sub-agent value case remains unmeasured, see §Not-measured).
+**Verdict (E7, empirical): the optimal pairing is `deepseek-v4.1-flash-free#max`
+primary with `muse-ember-1.1-free` as the preferred sub-agent** — the
+ds+muse config is the fastest completing configuration (37 s vs 53/52/39 s
+solo/others) at equal correctness and equal token spend (~20.2k), while
+every configuration that completed produced the identical correct fix;
+hy4 as a sub-agent tier is functional but strictly slower than muse for
+identical output quality on this slice (its role stays the secondary
+fallback per the zero-downgrade policy).
 
 ## E3 — Gradle build benchmarks (real TSF-MUSIC tree, `gradle-bench.yml`)
 

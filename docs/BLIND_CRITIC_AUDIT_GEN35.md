@@ -29,7 +29,8 @@ just reading code.
 | 7 | 50764768035 | **P0=1 P1=5 P2=11 P3=8** | if:always() steps executing PATCHED scripts with tokens (pristine-snapshot fix); base SHA recorded after the session; new files missed by the unstaged diff; checkout-B abort; rider grep bypassed by renames; cron validator accepting invalid crons; binding false-negatives (`else`/`&&` contexts) |
 | 8 | 50766175840 | **P0=3 P1=5** | cron `*/N` over-rejection (the orchestrator's own cron was being refused); output-wiring `merge_base_sha` read from the wrong record (`:?` guard always failing); worker trust boundary extended to the TWO-JOB worker redesign; heartbeat `!cancelled`; strict construction value-context whitelist; prune opt-in; export on `!cancelled`; e4c preflight distinguishes preflight_failed from pre_exhausted |
 | 9 | 50767581422 | **P0=1 P1=4 P2=10 P3=4** | The round-8 "converged" claim was written BEFORE this verification run finished — it found a NEW P0 (worker claim step: plain git never consumed `GH_TOKEN`, the claim ran unauthenticated and misreported auth failures as `CLAIM_LOST`), 4 P1s (re-run blocked by own orphaned lease; construction classifier unsound both directions incl. `TsfStore<Int>(kv)` generics and `x.TsfStore(kv)` member-calls; empty patch kills the gate with `No valid patches in input`; publish runs Gradle on the patched tree with tokens) and 10 P2s incl. the template-brace desync, dynamic include()s passing unseen, `PlaceholderPlayer` evasions, bare `TODO()` evasions, lint accepting misspelled `schdule:`, telemetry crashes on malformed ledgers, the dirty-tree telemetry persist, `.opencode/` riding in the patch, and the pool-probe pre-exhaustion dead-end |
-| 10 | (see below) | pending verification of the round-9 fix commit | — |
+| 10 | 50805786482 | **P0=3 P1=4 P2=6 P3=3** | My round-9 fixes introduced the next generation of holes: the claim step died on identity-less fresh runners (commit-tree with no git ident); the tokenless build gate shared a runner with the tokened publish (Gradle code could tamper with the publish-time scripts/hooks); the orchestrator gate's stdin-python could import a patch-planted repo-root yaml.py; the !cancelled patch export was pointless because the gate job still required success(); the telemetry seed could fail unauthenticated and the persist would overwrite history; local release via the owner=='local' shortcut collapsed the CAS mutex; the smoke bind intent lacked SERVICE_INTERFACE; classifier over/under-accepts (statement run-lambda, lazy(NONE){}, blanket ':'); usage modes fail-open; workflow_call false-rejected; report() rework floats; heartbeat exit 0; e4c shared worklog across pool probes |
+| 11 | (see below) | verification of the round-10 fix commit `ec64120` | — |
 
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
@@ -116,9 +117,45 @@ live-probed against the real remote; real-tree calibration stable at 34
 genuine DemoCatalog debt hits with zero false positives from the new
 Placeholder/TODO rules; misspelled-trigger lint fail proven live).
 
-Round 10 is the verification pass over commit `abdae15`; its verdict and
+Round 11 is the verification pass over commit `ec64120`; its verdict and
 any further fix rounds are appended below. Convergence at 0 P0 / 0 P1 is
 claimed ONLY when a completed verification round's artifact says so.
+
+### Round-10 fix chain (P0/P1 with live proof, commit `ec64120`)
+
+16. **Claim identity on fresh runners (P0-R10)** → the lease commit mints
+    with explicit `GIT_AUTHOR_*/GIT_COMMITTER_*` env scoped to the
+    commit-tree invocation — LIVE-PROBED in an identity-less scratch repo
+    (claim succeeds, nonce surfaced, lease released).
+17. **Three-job worker trust boundary (P0-R10)** → `session → gate →
+    publish`: the gate job owns the patched-tree Gradle run on a DISPOSABLE
+    runner with ZERO tokens in the entire job (apply + riders + build gate);
+    the publish job runs on a FRESH runner, re-applies the patch as DATA,
+    re-verifies riders, and executes the engine from a PRISTINE origin
+    snapshot. Patch-controlled Gradle code cannot touch the runner that
+    later holds tokens.
+18. **Module shadowing closed (P0-R10)** → repo-root `*.py` additions and
+    `sitecustomize/usercustomize.py` anywhere are riders in both
+    workflows; `workflow_lint.sh`'s stdin-python runs `python3 -I` (cwd
+    never on sys.path — LIVE-TESTED: a misspelling workflow still fails,
+    workflow_call/list-form still pass); the orchestrator's gate and
+    publish run pristine-snapshot scripts only.
+19. **Honest-exit gate (P1-R10)** → both workflows' gate jobs run on
+    `!cancelled()` with output guards, so a failed/free-limited session's
+    partial patch is actually gated and published.
+20. **Telemetry history protection (P1-R10)** → authenticated seed fetch;
+    transport failure fails the seed (only rc2 = absent = fresh ledger);
+    the persist re-seeds from the branch's own ledger and re-folds INTO it
+    (deduped) — a failed seed can no longer overwrite/delete history.
+21. **Local release nonce (P1-R10)** → the `owner=='local'` shortcut is
+    GONE: local releases require the per-claim LEASE_NONCE captured at
+    claim time; no-nonce and wrong-nonce releases are REFUSED (live-
+    drilled in the updated CAS race drill, which now asserts the refusal);
+    CI keeps the run-id path. The race drill T1–T5 re-ran green.
+22. **Smoke binding action (P1-R10)** → the bind intent carries
+    `MediaSessionService.SERVICE_INTERFACE` — a correctly wired Media3
+    service returns its session binder only for that action; the
+    action-less bind produced false smoke failures.
 
 ### Round-9 dispositions (P2/P3 beyond the fixed P0/P1)
 
