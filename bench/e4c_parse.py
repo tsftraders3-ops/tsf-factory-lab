@@ -21,27 +21,27 @@ TOKEN_KEYS = {"input", "output", "reasoning", "cacheRead", "cacheWrite", "total"
 
 
 def harvest_tokens(obj):
-    """Recursively collect (input, output, reasoning, cacheRead, cacheWrite) ints."""
+    """Recursively collect token usage from dicts named tokens/usage (incl. the
+    nested cache.read / cache.write shape observed live 2026-12-21:
+    part.tokens = {input, output, reasoning, cache:{read, write}})."""
     found = {}
     stack = [obj]
     while stack:
         cur = stack.pop()
         if isinstance(cur, dict):
-            tk = cur.get("tokens")
-            if isinstance(tk, dict):
-                for k, v in tk.items():
-                    if k in TOKEN_KEYS and isinstance(v, (int, float)):
-                        found[k] = found.get(k, 0) + int(v)
-            usage = cur.get("usage")
-            if isinstance(usage, dict):
-                for k, v in usage.items():
-                    if k in TOKEN_KEYS and isinstance(v, (int, float)):
-                        found[k] = found.get(k, 0) + int(v)
-            for k in ("input", "output", "reasoning", "cacheRead", "cacheWrite"):
-                v = cur.get(k)
-                if k in TOKEN_KEYS and isinstance(v, (int, float)):
-                    # bare numeric field only trusted under a tokens/usage parent
-                    continue
+            for key in ("tokens", "usage"):
+                sub = cur.get(key)
+                if isinstance(sub, dict):
+                    for k, v in sub.items():
+                        if k in TOKEN_KEYS and isinstance(v, (int, float)):
+                            found[k] = found.get(k, 0) + int(v)
+                    cache = sub.get("cache")
+                    if isinstance(cache, dict):
+                        for ck, cv in cache.items():
+                            if ck == "read" and isinstance(cv, (int, float)):
+                                found["cacheRead"] = found.get("cacheRead", 0) + int(cv)
+                            if ck == "write" and isinstance(cv, (int, float)):
+                                found["cacheWrite"] = found.get("cacheWrite", 0) + int(cv)
             for v in cur.values():
                 if isinstance(v, (dict, list)):
                     stack.append(v)

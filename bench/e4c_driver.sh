@@ -13,7 +13,10 @@
 #
 # Env: MODEL (default deepseek #max), SWITCH_MODEL, SUBAGENT_MODEL,
 #      BUDGET_MINUTES (50), IDX (0), LABEL (e4c), NTASKS (24),
-#      TURN_TIMEOUT_S (240), CORPUS_SEED (17)
+#      TURN_TIMEOUT_S (240), CORPUS_SEED (17), GAP_S (30 — inter-call gap;
+#      the 2026-12-21 pilot proved ~1s gaps trip provider.free-limit with a
+#      ~70min lockout, while E4b's 30s gaps were 60/60 clean — the gap is a
+#      first-class experiment variable, not a constant)
 # Outputs: /tmp/e4c/turn-*.jsonl (raw), /tmp/e4c/turn-*.err,
 #          /tmp/e4c/metrics.jsonl (driver rows), /tmp/e4c/summary.env
 set -uo pipefail
@@ -28,6 +31,7 @@ LABEL="${LABEL:-e4c}"
 NTASKS="${NTASKS:-24}"
 TURN_TIMEOUT_S="${TURN_TIMEOUT_S:-240}"
 CORPUS_SEED="${CORPUS_SEED:-17}"
+GAP_S="${GAP_S:-30}"
 
 DIR=/tmp/e4c
 mkdir -p "$DIR"
@@ -111,6 +115,8 @@ task_prompt() { # task_prompt <n> <delegation:0|1>
 # ---------------------------------------------------------------- mechanics --
 if [ "$VARIANT" = "mechanics" ]; then
   SESSION="ses_e4c_mech_${IDX}"
+  # Turns are spaced $GAP_S apart: the burst limiter (1s gaps = instant 429 +
+  # ~70min lockout) must not contaminate mechanics validation.
   # T1: model acceptance incl. #max suffix
   S0="$(date +%s)"
   timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
@@ -124,6 +130,7 @@ if [ "$VARIANT" = "mechanics" ]; then
   if [ "$RC" -ne 0 ] || [ "$OK1" = "0" ]; then
     echo "MECHANICS: model '$MODEL' not usable (rc=$RC ok_text=$OK1)"; tail -3 "$DIR/turn-m1.err" 2>/dev/null
   fi
+  sleep "$GAP_S"
   # T2: session continuation (same session id, second invocation)
   timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
     --format json -s "$SESSION" --model "$MODEL" \
@@ -132,6 +139,7 @@ if [ "$VARIANT" = "mechanics" ]; then
   RC2=$?
   SEEN="$(grep -oE 'seen=[0-9]+' "$DIR/turn-m2.jsonl" | tail -1 || true)"
   emit mechanics "continuation_rc_${RC2}" "\"session\":\"$SESSION\",\"continuation_evidence\":\"${SEEN:-none}\""
+  sleep "$GAP_S"
   # T3: sub-agent spawn check
   write_scout "$SUBAGENT_MODEL"
   timeout --signal=TERM --kill-after=15s 120s opencode run --standalone --auto --archived \
@@ -152,7 +160,7 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ]; then
   [ "$VARIANT" = "fanout" ] && { DELEG=1; write_scout "$SUBAGENT_MODEL"; }
   SESSION="ses_e4c_${VARIANT}_${IDX}"
   CUM_IN=0; CUM_OUT=0; TURNS=0; FOUR29=0
-  echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
+  echo "SESSION_START variant=$VARIANT idx=$IDX model=$MODEL budget=$BUDGET_MINUTES gap=$GAP_S ip=$IP scout=$([ $DELEG = 1 ] && echo "$SUBAGENT_MODEL" || echo none)"
   n=1
   while [ "$n" -le "$NTASKS" ]; do
     NOW="$(date +%s)"; ELAPSED=$(( NOW - T0 ))
@@ -178,7 +186,7 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ]; then
       break
     fi
     n=$(( n + 1 ))
-    sleep 10
+    sleep "$GAP_S"
   done
   if [ "$FOUR29" = "0" ] && [ "$n" -gt "$NTASKS" ]; then
     emit session taskqueue_done "\"turns\":$TURNS,\"cum_in\":$CUM_IN,\"cum_out\":$CUM_OUT"
@@ -238,7 +246,7 @@ if [ "$VARIANT" = "pool" ]; then
       break
     fi
     n=$(( n + 1 ))
-    sleep 10
+    sleep "$GAP_S"
   done
   echo "POOL DONE turns=$TURNS cum_in=$CUM_IN cum_out=$CUM_OUT"
   exit 0

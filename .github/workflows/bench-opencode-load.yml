@@ -15,12 +15,16 @@ on:
   workflow_dispatch:
     inputs:
       variants:
-        description: 'JSON array of variant objects: {"v":"solo|fanout|pool|mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0}'
-        default: '[{"v":"mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0},{"v":"mechanics","model":"opencode/muse-ember-1.1-free","switch":"opencode/deepseek-v4.1-flash-free","sub":"opencode/hy4-flash-free","idx":1}]'
+        description: 'JSON array of variant objects: {"v":"solo|fanout|pool|mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0,"gap":30}'
+        default: '[{"v":"mechanics","model":"opencode/deepseek-v4.1-flash-free#max","switch":"opencode/muse-ember-1.1-free","sub":"opencode/muse-ember-1.1-free","idx":0,"gap":30}]'
         type: string
       minutes:
         description: 'session budget per job (minutes)'
         default: '50'
+        type: string
+      gap_s:
+        description: 'default inter-call gap seconds (overridable per variant object)'
+        default: '30'
         type: string
       ntasks:
         description: 'task-queue depth per session'
@@ -53,6 +57,7 @@ jobs:
       LABEL: ${{ inputs.label }}
       BUDGET_MINUTES: ${{ inputs.minutes }}
       NTASKS: ${{ inputs.ntasks }}
+      GAP_S: ${{ matrix.variant.gap || inputs.gap_s }}
     steps:
       - name: Checkout lab tree (prompt-stable workspace)
         uses: actions/checkout@v4
