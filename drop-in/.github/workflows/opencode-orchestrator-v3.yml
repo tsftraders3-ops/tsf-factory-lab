@@ -132,53 +132,65 @@ jobs:
         run: |
           bash .github/scripts/run_orchestrator.sh --publish-only
 
-      - name: Download worker telemetry sidecars (the fold needs actual data)
-        if: always()
-        uses: actions/download-artifact@v4
-        with:
-          pattern: worker-telemetry-*
-          path: /tmp/telemetry-in
-          merge-multiple: true
-          if-no-files-found: ignore
-
-      - name: Fold worker telemetry + append orchestrator row (deduped)
-        if: always()
-        run: |
-          mkdir -p /tmp/telemetry-in
-          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars this cycle (fold will be empty)'
-          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
-
-      - name: Persist ledger to the telemetry branch (CAS — Blind-Critic round-2 fix)
+      - name: Seed ledger from the telemetry branch + fold worker sidecars (deduped)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The folded ledger was previously discarded every cycle (folded to
-          # a runner-local file that nobody ever pushed). Persistence = an
-          # append-only commit of telemetry/ledger.jsonl onto the dedicated
-          # telemetry branch. Fold-side dedup makes re-folds idempotent.
+          # Blind-Critic round-3 fixes, both directions:
+          #  (a) worker sidecars live in SEPARATE worker workflow runs —
+          #      actions/download-artifact@v4 without run-id only sees THIS
+          #      run's artifacts, so it always folded an empty dir. We now
+          #      download explicitly from the most recent worker runs via gh.
+          #  (b) the local ledger is now SEEDED from origin/telemetry BEFORE
+          #      folding — so dedup sees prior-cycle rows, and persistence
+          #      commits a true delta instead of re-appending history.
+          set -uo pipefail
+          mkdir -p /tmp/telemetry-in telemetry
+          # (b) seed
+          git fetch -q origin telemetry 2>/dev/null || true
+          if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
+            git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
+            echo "ledger seeded from origin/telemetry ($(wc -l < telemetry/ledger.jsonl) rows)"
+          else
+            : > telemetry/ledger.jsonl
+            echo "no telemetry branch yet — starting a fresh ledger"
+          fi
+          # (a) cross-run sidecar download
+          for run in $(gh run list --workflow opencode-worker-v3.yml --status completed --limit 3 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
+            gh run download "$run" --name "worker-telemetry-*" --dir /tmp/telemetry-in 2>/dev/null || true
+          done
+          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars found in the last 3 worker runs (fold will be empty)'
+          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
+
+      - name: Persist ledger delta to the telemetry branch
+        if: always()
+        run: |
+          # The ledger (seeded + folded this cycle) persists as an
+          # append-only commit on the telemetry branch. Because the fold was
+          # seeded from the branch and dedups by row key, this is a TRUE
+          # delta — no history duplication.
           if [ ! -s telemetry/ledger.jsonl ]; then
             echo "ledger empty this cycle — nothing to persist"
             exit 0
           fi
-          cp telemetry/ledger.jsonl /tmp/new-rows.jsonl        # this cycle's folded rows
+          cp telemetry/ledger.jsonl /tmp/folded-ledger.jsonl   # save BEFORE checkout
           git config user.name "tsf-opencode-bot" || true
           git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
           git fetch -q origin telemetry 2>/dev/null || true
-          if git rev-parse --verify -q origin/telemetry >/dev/null; then
+          if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
             git checkout -q -B telemetry-persist origin/telemetry
-            mkdir -p telemetry
-            cat telemetry/ledger.jsonl /tmp/new-rows.jsonl > /tmp/merged.jsonl 2>/dev/null || cp /tmp/new-rows.jsonl /tmp/merged.jsonl
-            cp /tmp/merged.jsonl telemetry/ledger.jsonl
           else
             git checkout -q -B telemetry-persist
           fi
+          mkdir -p telemetry
+          cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl
           git add telemetry/ledger.jsonl
           if git diff --cached --quiet; then
             echo "nothing new to commit (all rows deduped)"
             exit 0
           fi
-          git commit -q -m "telemetry: fold cycle ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT:-0} (+$(wc -l < /tmp/new-rows.jsonl) new rows)"
+          git commit -q -m "telemetry: fold cycle ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT:-0} ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
           if git push origin HEAD:refs/heads/telemetry 2>/dev/null; then
             echo "ledger persisted to refs/heads/telemetry ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
           else

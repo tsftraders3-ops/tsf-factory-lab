@@ -101,7 +101,11 @@ jobs:
               "37 2/6 * * *") ROLE="ui-core";;
               "53 4/6 * * *") ROLE="ui-ai";;
               "19 5/6 * * *") ROLE="db-search";;
-              *) ROLE="audio";;
+              "") ROLE="audio";;
+              *)
+                # Blind-Critic round-3: an unmapped schedule previously fell
+                # back silently to audio — dead lanes + audio collisions.
+                echo "::error::schedule '${SCHEDULE}' has no lane mapping — add it to this case block (fail-closed, no silent default)"; exit 2;;
             esac
           fi
           echo "resolved lane: ${ROLE} (dispatched='${DISPATCHED_ROLE:-}', schedule='${SCHEDULE:-}')"

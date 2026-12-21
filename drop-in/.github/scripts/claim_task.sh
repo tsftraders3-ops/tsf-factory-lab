@@ -126,9 +126,16 @@ do_claim() {
 
 do_release() {
   [ -n "$task" ] || { echo "release: task-id required" >&2; return 2; }
-  if ! git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
+  git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1
+  LRRC=$?
+  if [ "$LRRC" -eq 2 ]; then
     echo "::warning::factory/leases/$task already gone"
     return 0
+  elif [ "$LRRC" -ne 0 ]; then
+    # Blind-Critic round-3: a transport failure is NOT "already gone" —
+    # fail closed instead of silently claiming success.
+    echo "REFUSED factory/leases/$task release: ls-remote transport failure (rc=$LRRC) — lease state unknown" >&2
+    return 1
   fi
   fetch_lease "$task" || true
   local sha owner
@@ -167,7 +174,11 @@ do_release() {
 
 do_sweep() {
   local ref age sha stale=0 unreadable=0
-  for row in $(git ls-remote origin "$LEASE_PREFIX/*" | awk '{print $2}'); do
+  LSOUT="$(git ls-remote origin "$LEASE_PREFIX/*")" || {
+    echo "::error::sweep aborted — ls-remote transport failure (fail-closed, nothing deleted)" >&2
+    return 1
+  }
+  for row in $(printf '%s\n' "$LSOUT" | awk '{print $2}'); do
     ref="$row"
     task="${ref#$LEASE_PREFIX/}"
     fetch_lease "$task" || { unreadable=$((unreadable+1)); continue; }  # fail-closed: skip

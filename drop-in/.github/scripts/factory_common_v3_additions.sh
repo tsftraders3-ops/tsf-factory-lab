@@ -131,8 +131,10 @@ jitter_sleep() {
   # Blind-Critic round-1 fix: a non-numeric or <1 max is a NO-OP (division by
   # zero previously killed the calling shell), never an error.
   local max="${1:-300}"
-  case "$max" in ''|*[!0-9]*|0) echo "JITTER disabled (invalid max '$max')" >&2; echo 0; return 0;; esac
-  local slept=$(( (RANDOM % max) + 1 ))
+  case "$max" in ''|*[!0-9]*|0|0*) echo "JITTER disabled (invalid max '$max')" >&2; echo 0; return 0;; esac
+  # canonical decimal only (Blind-Critic round-3: leading zeros made bash
+  # parse octal — 08/09 errored, 060 silently meant 48); base-10 arithmetic.
+  local slept=$(( (RANDOM % 10#$max) + 1 ))
   echo "JITTER sleeping ${slept}s before dispatch (0..${max}s)" >&2
   sleep "$slept"
   echo "$slept"
@@ -164,7 +166,7 @@ soe_guard() {
   # documented limitation, mitigated by the serialized dispatch cadence.)
   local max="${1:-16}" repo="${GITHUB_REPOSITORY:-}" inflight
   [ -n "$repo" ] || return 0
-  inflight="$(gh api "repos/${repo}/actions/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued")] | length' 2>/dev/null || echo NA)"
+  inflight="$(gh api "repos/${repo}/actions/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested")] | length' 2>/dev/null || echo NA)"
   case "$inflight" in
     ''|*[!0-9]*)
       echo "::notice::SOE guard: in-flight count unreadable ('${inflight:-empty}') — FAIL-CLOSED: deferring this cycle to the next cron heartbeat."

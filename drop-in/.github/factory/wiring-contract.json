@@ -18,37 +18,44 @@
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
       "symbol": "AndroidSqliteDriver",
-      "role": "real sqlite driver binding (not a stub store)"
+      "role": "real sqlite driver binding (not a stub store)",
+      "usage": "call"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
       "symbol": "AppContentDb",
-      "role": "content database graph"
+      "role": "content database graph",
+      "usage": "construction"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
       "symbol": "ContentStoreImpl",
-      "role": "content store production impl"
+      "role": "content store production impl",
+      "usage": "construction"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
       "symbol": "DownloadManager",
-      "role": "downloads graph"
+      "role": "downloads graph",
+      "usage": "construction"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
       "symbol": "TsfStore",
-      "role": "key-value store binding"
+      "role": "key-value store binding",
+      "usage": "construction"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt",
       "symbol": "PlaybackMindbeatProvider",
-      "role": "mindbeat playback provider wiring"
+      "role": "mindbeat playback provider wiring",
+      "usage": "call"
     },
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt",
       "symbol": "AndroidSqliteDriver",
-      "role": "application-level sqlite wiring"
+      "role": "application-level sqlite wiring",
+      "usage": "call"
     }
   ],
   "required_manifest_services": [

@@ -48,9 +48,12 @@ handoff.
    end. `python3 .github/scripts/verify_wiring.py` MUST print
    `WIRING GATE: PASS` before you consider the slice done — including the
    positive binding checks, not just the blacklist.
-4. Required manifest services (`PlaybackService`, `MediaSessionService`) must
-   be declared and bound — a service that exists but never binds is a
-   #37-class bug: lock it with a smoke test.
+4. The manifest must declare the real `PlaybackService` and the smoke suite
+   must prove it BINDS on the real media framework (a service that exists but
+   never binds is a #37-class bug). NOTE: `MediaSessionService` is NOT a
+   separate manifest service — `PlaybackService` extends Media3's
+   MediaSessionService; the binding proof lives in the androidTest smoke,
+   not in a second declaration (the wiring contract encodes this).
 5. Update the handoff honestly: wiring debt remaining (symbol count), exact
    next swap, and the contract rules closed this run.
 

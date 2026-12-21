@@ -83,14 +83,26 @@ jobs:
           exit 0
 
       - name: Prune wip branches + sweep claim leases (fail-closed)
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/prune_wip.sh native-kotlin-compose
 
       - name: Telemetry regression report (alarms file issues)
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Blind-Critic round-3: the ledger lives on the telemetry branch —
+          # materialize it before reporting (the integration-branch checkout
+          # carries no ledger).
+          git fetch -q origin telemetry 2>/dev/null || true
+          if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
+            mkdir -p telemetry
+            git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
+          else
+            echo "::notice::no telemetry branch yet — report will show 'no ledger yet'"
+          fi
           set +e
           OUT="$(python3 .github/scripts/telemetry_collect.py report --days 7 2>&1)"
           RC=$?
@@ -107,6 +119,7 @@ jobs:
           fi
 
       - name: Canonicalize nightly release assets (single APK name)
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

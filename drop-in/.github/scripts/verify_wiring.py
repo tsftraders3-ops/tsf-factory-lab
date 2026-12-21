@@ -91,12 +91,30 @@ def strip_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def _stem(seg: str) -> str:
+    """Blind-Critic round-3 fix: StubbedPlayer/MockedRepo produce segments
+    'Stubbed'/'Mocked' — normalize stems (strip trailing ed/s/es) so verb-form
+    placeholder names are caught: stubbed->stub, mocked->mock, fakes->fake.
+    Doubled consonants are folded (stubbed -> stubb -> stub)."""
+    s = seg.lower()
+    for suf in ("ed", "es", "s"):
+        if s.endswith(suf) and len(s) - len(suf) >= 3:
+            s = s[: -len(suf)]
+            break
+    if len(s) >= 4 and s[-1] == s[-2]:
+        s = s[:-1]
+    return s
+
+
 def scan_identifier_tokens(code: str):
-    """Yield identifier tokens where a placeholder fragment appears as a
-    CamelCase SEGMENT (hump/underscore-bounded) of a COMPOUND identifier —
-    stubPlayer → [stub, Player] → flagged; stubbed → single segment → NOT
-    flagged (ordinary word); bare lowercase fragment words (demo/stub/fake as
-    parameter names) are exempt. Comments/strings are already stripped."""
+    """Yield identifier tokens where a placeholder fragment appears —
+    (a) as a CamelCase SEGMENT of a compound identifier (stubPlayer,
+    FakeLyrics, INPUT_PLACEHOLDER→[INPUT,PLACEHOLDER], StubbedPlayer→
+    [stubbed]→stem 'stub'), or (b) as a bare CAPITALIZED fragment type
+    (class Fake / val x: Stub) — single-segment words that are lowercase
+    (demo/stub/fake as parameter names) stay unflagged, and the exact
+    Material3 composable Scaffold/scaffold is exempt. Comments/strings are
+    already stripped by the caller."""
     tok_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
     hump_split = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z][a-z]*|[a-z]+|\d+")
     frag_set = {f.lower() for f in FRAGMENTS}
@@ -105,9 +123,20 @@ def scan_identifier_tokens(code: str):
         if tok in IDENTIFIER_EXEMPT:
             continue
         segments = [s for s in hump_split.findall(tok) if s]
-        if len(segments) < 2:
-            continue  # single-segment words are ordinary identifiers
-        if any(s.lower() in frag_set for s in segments):
+        if not segments:
+            continue
+        if len(segments) >= 2:
+            # compounds: a segment (or its verb-stem: StubbedPlayer ->
+            # [Stubbed, Player] -> stem 'stub') hits the fragment set.
+            stems = [_stem(s) for s in segments]
+            if any(s in frag_set for s in stems):
+                yield m.start(), tok
+            continue
+        # single-segment words: only the EXACT capitalized fragment is
+        # placeholder-shaped (class Fake, val x: Stub); lowercase words
+        # (stubbed, demo, fake — ordinary English) stay unflagged, and
+        # stem-folding deliberately does NOT apply to single words.
+        if tok[0].isupper() and tok.lower() in frag_set:
             yield m.start(), tok
 
 
@@ -184,16 +213,23 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             continue
         code = strip_comments_and_strings(
             path.read_text(encoding="utf-8", errors="ignore"))
-        # Blind-Critic round-2 fix: a binding is a NON-IMPORT reference.
-        # Import lines are removed first (an unused import no longer satisfies
-        # the check); any remaining mention — construction Symbol(...), type
-        # annotation val x: Symbol, generic listOf<Symbol>(), assignment —
-        # counts as usage (the negative identifier patterns police stub
-        # substitutions on the other side of the gate).
+        # Blind-Critic round-3 fix: a binding needs a USAGE SHAPE, not a mere
+        # token mention (type-only decls, shadow vars, and dead branches
+        # satisfied the mention check). Per-binding contract:
+        #   construction → Symbol( ... ) built;
+        #   call         → Symbol.init(...)/Symbol.factory(...) invoked;
+        #   mention      → any non-import reference (fallback for pure types).
         code_no_imports = re.sub(r"^[ \t]*import\s+.*$", "", code, flags=re.M)
-        used = re.search(rf"\b{re.escape(symbol)}\b", code_no_imports) is not None
+        mode = binding.get("usage", "mention")
+        sym = re.escape(symbol)
+        if mode == "construction":
+            used = re.search(rf"\b{sym}\s*\(", code_no_imports) is not None
+        elif mode == "call":
+            used = re.search(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports) is not None
+        else:
+            used = re.search(rf"\b{sym}\b", code_no_imports) is not None
         if not used:
-            problems.append(f"MISSING_REQUIRED_BINDING:{symbol} not used in {file}")
+            problems.append(f"MISSING_REQUIRED_BINDING:{symbol} not used in {file} (usage mode: {mode})")
     return problems
 
 
@@ -219,7 +255,10 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
                 declared.add(name)
     missing = []
     for service in contract.get("required_manifest_services", []):
-        if not any(service in d for d in declared):
+        # Blind-Critic round-3: exact-name matching — substring matches let
+        # NotPlaybackServiceX satisfy a required PlaybackService.
+        ok = any(d == service or d.endswith("." + service) for d in declared)
+        if not ok:
             missing.append(f"MISSING_SERVICE:{service}")
     return missing
 
@@ -237,6 +276,10 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
             continue
         saw_settings = True
         text = settings.read_text(encoding="utf-8", errors="ignore")
+        # Blind-Critic round-3: strip Gradle comments so a commented-out
+        # include is not parsed as a live module.
+        text = re.sub(r"//[^\n]*", "", text)
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
         modules = []
         for m in re.finditer(r"include\s*\(([^)]*)\)", text):
             for q in re.finditer(r"['\"]([^'\"]+)['\"]", m.group(1)):
@@ -274,6 +317,14 @@ def main(argv: list[str]) -> int:
 
     violations = []
     for root in contract.get("scan_roots", ["native/app/src/main"]):
+        root_path = Path(root)
+        if not root_path.is_dir():
+            print(f"SCAN_ROOT_MISSING:{root} — the gate refuses to be silently green on a missing tree")
+            return 1
+        n_sources = sum(1 for _ in root_path.rglob("*.kt")) + sum(1 for _ in root_path.rglob("*.java"))
+        if n_sources == 0:
+            print(f"SCAN_ROOT_EMPTY:{root} — zero .kt/.java sources (renamed tree?); the gate refuses to be silently green")
+            return 1
         violations.extend(scan_violations(root, contract))
     binding_problems = check_required_bindings(contract)
     manifest_problems = check_manifest_services(
@@ -439,6 +490,55 @@ class SelfTest(unittest.TestCase):
             vs = scan_violations(str(root), {"forbidden_symbols": [], "forbidden_patterns": [], "allow_paths": []})
             self.assertEqual([v for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")], [],
                              f"false positives: {vs}")
+
+    def test_bare_capitalized_fragment_and_verb_stems_flagged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "class Fake { fun x() = 1 }\n"          # bare capitalized fragment
+                "val v: Stub = makeStub()\n"            # bare capitalized fragment
+                "class StubbedPlayer\n"                 # stem: stubbed -> stub
+                "interface MockedRepo\n"                 # stem: mocked -> mock
+                "val demoCount = 3\n",                  # single lowercase word: exempt
+                encoding="utf-8",
+            )
+            vs = scan_violations(str(root), {"forbidden_symbols": [], "forbidden_patterns": [], "allow_paths": []})
+            hits = [v["snippet"] for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")]
+            for tok in ("Fake", "Stub", "StubbedPlayer", "MockedRepo"):
+                self.assertIn(tok, hits, f"{tok} not flagged: {hits}")
+            # demoCount is a COMPOUND (demo+Count): flagged by design — see
+            # test_design_choice_demo_compound_is_flagged. Ordinary single
+            # words (stubbed) are NOT flagged: verified in
+            # test_legitimate_names_not_flagged.
+
+    def test_binding_construction_mode_requires_call_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "C.kt"
+            # type-only mention: NOT a construction
+            target.write_text("import com.tsf.music.core.database.TsfStore\n"
+                              "object C { val t: TsfStore = provided() }\n", encoding="utf-8")
+            contract = {"required_bindings": [
+                {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+            problems = check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertEqual(len(problems), 1, problems)
+            # actual construction passes
+            target.write_text("object C { val t = TsfStore(kv) }\n", encoding="utf-8")
+            self.assertEqual(check_required_bindings(contract, repo_root=str(Path(td))), [])
+
+    def test_binding_call_mode_requires_qualified_invocation(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "A.kt"
+            target.write_text("object A { fun init() { AndroidSqliteDriver.install() } }\n",
+                              encoding="utf-8")
+            contract = {"required_bindings": [
+                {"file": str(target), "symbol": "AndroidSqliteDriver", "usage": "call"}]}
+            self.assertEqual(check_required_bindings(contract, repo_root=str(Path(td))), [])
+            target.write_text("object A { val t: AndroidSqliteDriver? = null }\n", encoding="utf-8")
+            problems = check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertEqual(len(problems), 1, problems)
 
     def test_design_choice_demo_compound_is_flagged(self):
         # DESIGN (documented, not accidental): a compound identifier with a

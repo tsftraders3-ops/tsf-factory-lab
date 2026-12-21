@@ -69,14 +69,22 @@ def append(row: dict) -> None:
 
 
 def _row_key(row: dict) -> str:
-    """Blind-Critic round-2 fix: sidecar artifacts persist 14 days and are
+    """Blind-Critic round-2/3 fix: sidecar artifacts persist 14 days and are
     re-downloaded every orchestrator cycle — re-folding the same sidecars
     would duplicate rows forever. The dedup key is the row's identity:
-    run/role/lane/model/timestamp plus its correctness fingerprint."""
-    fields = (str(row.get("run_id", "")), str(row.get("role", "")),
-              str(row.get("lane", "")), str(row.get("model", "")),
-              str(row.get("ts", "")), str(row.get("invariant_delta", "")),
-              str(row.get("token_total", "")))
+    run/role/lane/model plus its correctness fingerprint, WITHOUT ts (a
+    generation-time timestamp is not identity — rows lacking ts would
+    re-key differently every fold) and with numbers canonicalized through
+    the same enrich() normalization the ledger rows went through, so the
+    key of an incoming sidecar equals the key of its stored row."""
+    canon = enrich({k: v for k, v in row.items() if k != "ts"})
+    def _s(k):
+        v = canon.get(k, "")
+        if isinstance(v, float):
+            return repr(int(v)) if v == int(v) else repr(v)
+        return str(v)
+    fields = (_s("run_id"), _s("role"), _s("lane"), _s("model"),
+              _s("invariant_delta"), _s("token_total"), _s("rework_cost_min"))
     return "|".join(fields)
 
 
@@ -174,10 +182,14 @@ def report(days: int = 7) -> int:
     qs = sorted(_num(r, "queue_wait_s") for r in rows)
     rl = sum(1 for r in rows if r.get("rate_limited")) / len(rows)
     mc = sum(1 for r in rows if r.get("conflicts")) / len(rows)
-    # smoke flake streak: consecutive runs with smoke != "pass"
+    # smoke flake streak: consecutive smoke-carrying rows (newest first)
+    # with smoke != "pass" — smoke-less rows (orchestrator/non-smoke roles)
+    # are SKIPPED so they cannot reset the streak.
     streak = 0
     for r in sorted(rows, key=lambda r: r.get("ts", ""), reverse=True):
-        if r.get("smoke") is not None and r.get("smoke") != "pass":
+        if r.get("smoke") is None:
+            continue
+        if r.get("smoke") != "pass":
             streak += 1
         else:
             break
@@ -344,6 +356,28 @@ class SelfTest(unittest.TestCase):
         self.assertIsNone(delta([120]))
         self.assertEqual(delta([120, 120]), 0)   # plateau: alarm condition is < 0
         self.assertEqual(delta([120, 118]), -2)  # decline: alarms
+
+    def test_fold_dedup_keys_survive_enrich_normalization(self):
+        # round-3: int 1 in sidecar vs float 1.0 in ledger must key equal
+        with tempfile.TemporaryDirectory() as td:
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                sidecar = Path(td) / "s.json"
+                row = {"run_id": 507, "role": "worker", "lane": "audio",
+                       "model": "m", "invariant_delta": 1, "token_total": 50000}
+                sidecar.write_text(json.dumps(row))
+                n1 = fold(str(td))
+                n2 = fold(str(td))  # same sidecar re-folded
+                self.assertEqual(n1, 1, "first fold = 1 row")
+                self.assertEqual(n2, 0, f"re-fold must dedup, got {n2}")
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
 
     def test_report_fires_model_alarm(self):
         rows = [

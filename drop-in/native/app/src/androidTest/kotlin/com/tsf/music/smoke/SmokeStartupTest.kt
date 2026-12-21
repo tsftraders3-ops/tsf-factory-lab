@@ -106,14 +106,29 @@ class SmokeStartupTest {
                 "(manifest binding is part of the wiring contract)",
             resolved
         )
-        // Binding proof: start + stop on the real framework; a service that
-        // crashes in onCreate() fails here even when the manifest is correct.
-        runCatching {
-            val started = context.startService(intent)
-            assertNotNull("PlaybackService.startService must succeed", started)
-            context.stopService(intent)
-        }.onFailure {
-            throw AssertionError("PlaybackService failed to start on the real runtime", it)
+        // Binding proof (Blind-Critic round-3): a REAL bindService with a
+        // ServiceConnection latch — start+stop raced onCreate and proved
+        // nothing about binding. A service that crashes in onCreate, or
+        // returns a null binder, fails HERE.
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var gotBinder: android.os.IBinder? = null
+        val connection = object : android.content.ServiceConnection {
+            override fun onServiceConnected(name: android.content.ComponentName, binder: android.os.IBinder) {
+                gotBinder = binder
+                latch.countDown()
+            }
+            override fun onServiceDisconnected(name: android.content.ComponentName) {}
+        }
+        try {
+            val bindingOk = context.bindService(intent, connection, android.content.Context.BIND_AUTO_CREATE)
+            assertTrue("bindService must accept the PlaybackService intent", bindingOk)
+            assertTrue(
+                "service connection must be delivered within 10s",
+                latch.await(10, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertNotNull("a real binder must be delivered on connect", gotBinder)
+        } finally {
+            runCatching { context.unbindService(connection) }
         }
     }
 }
