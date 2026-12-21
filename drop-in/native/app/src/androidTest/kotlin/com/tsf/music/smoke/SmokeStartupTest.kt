@@ -45,12 +45,13 @@ class SmokeStartupTest {
         assertNotNull("application context must exist", app)
         assertEquals("com.tsf.music", app.packageName)
         // The manifest must boot the REAL TsfApplication subclass, not a
-        // default Application (the silent-DI-skip failure mode).
-        assertTrue(
-            "booted application must be TsfApplication (was ${app.javaClass.name})",
-            app.javaClass.name == "com.tsf.music.TsfApplication" ||
-                "com.tsf.music.TsfApplication" == app.javaClass.superclass?.name ||
-                app.javaClass.name.startsWith("com.tsf.music.")
+        // default or demo Application (the silent-DI-skip failure mode).
+        // Blind-Critic round-1 fix: strict equality — the package-prefix
+        // disjunct made this assertion a tautology.
+        assertEquals(
+            "booted application must be exactly TsfApplication (was ${app.javaClass.name})",
+            com.tsf.music.TsfApplication::class.java,
+            app.javaClass,
         )
     }
 
@@ -58,13 +59,21 @@ class SmokeStartupTest {
     fun diContainerResolvesCoreGraphs() {
         // TsfApplication.onCreate has already run by instrumentation time;
         // TsfContainer.get() resolving (not erroring) proves the DI graph
-        // initialized on the real runtime. Extend per-graph assertions as
-        // the integration lane retires each placeholder (see HANDOFF_LANE_INTEGRATION.md).
-        val container = runCatching { com.tsf.music.TsfContainer.get() }
+        // initialized on the real runtime, and audioGraph() resolving the
+        // concrete TsfAudioGraph proves the core graph is ASSEMBLED — not a
+        // hollow container (extend per-graph as the integration lane retires
+        // each placeholder; see HANDOFF_LANE_INTEGRATION.md).
+        val runtime = runCatching { com.tsf.music.TsfContainer.get() }
         assertTrue(
             "TsfContainer must resolve after TsfApplication.onCreate " +
-                "(got ${container.exceptionOrNull()?.javaClass?.name})",
-            container.isSuccess
+                "(got ${runtime.exceptionOrNull()?.javaClass?.name})",
+            runtime.isSuccess,
+        )
+        val graph = runCatching { com.tsf.music.TsfContainer.audioGraph() }
+        assertTrue(
+            "TsfContainer.audioGraph() must resolve the concrete TsfAudioGraph " +
+                "(got ${graph.exceptionOrNull()?.javaClass?.name})",
+            graph.isSuccess,
         )
     }
 

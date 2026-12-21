@@ -24,16 +24,42 @@ MODEL_SUBAGENT_PREFERRED="opencode/muse-ember-1.1-free"
 MODEL_SUBAGENT_FALLBACK="opencode/hy4-flash-free"
 
 assert_model_allowlisted() {
-  # Args: model — exits 2 (hard) if not on the strict allowlist.
+  # Args: model — exits 2 (hard) if not on ANY tier of the strict allowlist.
   local m="${1:-}"
   case "$m" in
     "$MODEL_PRIMARY"|"$MODEL_CO_PRIMARY"|"$MODEL_SUBAGENT_PREFERRED"|"$MODEL_SUBAGENT_FALLBACK")
       return 0 ;;
     *)
-      echo "::error::MODEL POLICY VIOLATION: '$m' is not on the Gen-3.5 strict allowlist" \
-           "(primary=$MODEL_PRIMARY, co-primary=$MODEL_CO_PRIMARY, sub-agent tier:" \
-           "$MODEL_SUBAGENT_PREFERRED / $MODEL_SUBAGENT_FALLBACK). Zero-downgrade rule:" \
-           "fix the caller, do not route to a weaker model." >&2
+      echo "::error::MODEL POLICY VIOLATION: '$m' is not on the Gen-3.5 strict allowlist" >&2
+      return 2 ;;
+  esac
+}
+
+assert_t1t2_model() {
+  # Args: model — the T1/T2 PRIMARY tier ONLY (deepseek#max | muse-ember).
+  # Blind-Critic round-1 fix: the worker/orchestrator session gate must NOT
+  # admit the sub-agent fallback (hy4) as a primary — a weaker model must
+  # never run a worker session (the zero-downgrade rule's teeth).
+  local m="${1:-}"
+  case "$m" in
+    "$MODEL_PRIMARY"|"$MODEL_CO_PRIMARY") return 0 ;;
+    *)
+      echo "::error::T1/T2 MODEL POLICY VIOLATION: '$m' is not a primary-tier model" \
+           "(allowed: $MODEL_PRIMARY | $MODEL_CO_PRIMARY; the sub-agent tier" \
+           "$MODEL_SUBAGENT_PREFERRED/$MODEL_SUBAGENT_FALLBACK is read-only scout" \
+           "material, never primary session material)" >&2
+      return 2 ;;
+  esac
+}
+
+assert_subagent_model() {
+  # Args: model — the delegated read-only tier ONLY (muse preferred | hy4).
+  local m="${1:-}"
+  case "$m" in
+    "$MODEL_SUBAGENT_PREFERRED"|"$MODEL_SUBAGENT_FALLBACK") return 0 ;;
+    *)
+      echo "::error::SUB-AGENT MODEL POLICY VIOLATION: '$m' is not a delegated-tier model" \
+           "(allowed: $MODEL_SUBAGENT_PREFERRED | $MODEL_SUBAGENT_FALLBACK)" >&2
       return 2 ;;
   esac
 }
@@ -102,7 +128,10 @@ EOF
 # ---------------------------------------------------------------------------
 jitter_sleep() {
   # Args: max_seconds (default 300). Echoes slept seconds; caller records it.
+  # Blind-Critic round-1 fix: a non-numeric or <1 max is a NO-OP (division by
+  # zero previously killed the calling shell), never an error.
   local max="${1:-300}"
+  case "$max" in ''|*[!0-9]*|0) echo "JITTER disabled (invalid max '$max')" >&2; echo 0; return 0;; esac
   local slept=$(( (RANDOM % max) + 1 ))
   echo "JITTER sleeping ${slept}s before dispatch (0..${max}s)" >&2
   sleep "$slept"
@@ -127,10 +156,21 @@ write_telemetry_sidecar() {
 # ---------------------------------------------------------------------------
 soe_guard() {
   # Args: max_inflight (default 16)
+  # Blind-Critic round-1 fix: FAIL-CLOSED. An unreadable API (gh failure,
+  # non-numeric count) is treated as SATURATED — defer this cycle — because
+  # the safe operating envelope is the constraint that matters, not the
+  # appearance of throughput. (Check-then-dispatch is still not atomic; the
+  # reservation primitive for true atomicity is the lease ref itself —
+  # documented limitation, mitigated by the serialized dispatch cadence.)
   local max="${1:-16}" repo="${GITHUB_REPOSITORY:-}" inflight
   [ -n "$repo" ] || return 0
-  inflight="$(gh api "repos/${repo}/actions/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued")] | length' 2>/dev/null || echo 0)"
-  if [ "${inflight:-0}" -ge "$max" ]; then
+  inflight="$(gh api "repos/${repo}/actions/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued")] | length' 2>/dev/null || echo NA)"
+  case "$inflight" in
+    ''|*[!0-9]*)
+      echo "::notice::SOE guard: in-flight count unreadable ('${inflight:-empty}') — FAIL-CLOSED: deferring this cycle to the next cron heartbeat."
+      exit 0 ;;
+  esac
+  if [ "$inflight" -ge "$max" ]; then
     echo "::notice::SOE guard: ${inflight} in-flight runs >= ${max}; deferring this cycle to the next cron heartbeat."
     exit 0
   fi

@@ -1,8 +1,20 @@
-name: OpenCode Orchestrator (Gen3)
-# Gen-3 orchestrator: merge-train batching (one gate per path-disjoint batch,
-# per-lane fallback), Integration Contract Gate (verify_wiring.py), invariant
-# crediting split (module_verified / app_verified), canonical APK naming,
-# telemetry ledger append, tester chain. Wraps the Gen-2 engine patterns.
+name: OpenCode Orchestrator (Gen3.5)
+# Gen-3.5 orchestrator: merge-train batching (one gate per path-disjoint
+# batch, per-lane fallback), Integration Contract Gate (verify_wiring.py) run
+# BEFORE publication, invariant crediting split (module_verified /
+# app_verified), canonical APK naming, telemetry ledger append, tester chain.
+#
+# Blind-Critic round-1 hardening (2026-12-21):
+#   * ORDER: merge -> wiring gate -> publish. The gate step runs BEFORE the
+#     publish step and gates the MERGED tree (run_orchestrator.sh is invoked
+#     in two phases: MERGE_PHASE merges the train and leaves the merged tree
+#     in the worktree with the merge SHA in GITHUB_ENV; PUBLISH_PHASE runs only
+#     if the gate passed — the migration guide documents this engine patch).
+#     A gate that runs after publish is decoration, not a gate.
+#   * worker telemetry sidecars are DOWNLOADED before the fold step (the fold
+#     previously folded an empty directory and `|| true` hid it).
+#   * T1/T2 model assert (same as the worker) — the orchestrator is a
+#     T1 session too.
 
 on:
   workflow_dispatch:
@@ -79,7 +91,18 @@ jobs:
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Merge train + wiring gate + publish + ledger (quota-aware)
+      - name: Write scout sub-agent harness (read-only delegated reads)
+        run: |
+          bash -c 'source .github/scripts/factory_common_v3_additions.sh && write_scout_agent'
+
+      - name: Assert strict T1/T2 model policy (zero-downgrade rule)
+        run: |
+          bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_t1t2_model "${OPENCODE_MODEL_INPUT:?}"' || {
+            echo '::error::orchestrator model is off the T1/T2 primary allowlist — refusing (rework debt)'; exit 2; }
+        env:
+          OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
+
+      - name: Merge train (NO publish — the gate gates the merge before anything ships)
         env:
           GH_TOKEN: ${{ github.token }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
@@ -90,20 +113,40 @@ jobs:
           BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
           MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+          MERGE_PHASE: '1'
         run: |
           bash .github/scripts/workflow_lint.sh
           bash .github/scripts/run_orchestrator.sh
 
-      - name: Integration Contract Gate (blocking publish contract)
+      - name: Integration Contract Gate (BLOCKS the publish — run on the merged tree)
         run: |
           python3 .github/scripts/verify_wiring.py --selftest
           python3 .github/scripts/verify_wiring.py
+
+      - name: Publish + ledger append (only runs when the gate passed)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+          PUBLISH_PHASE: '1'
+        run: |
+          bash .github/scripts/run_orchestrator.sh --publish-only
+
+      - name: Download worker telemetry sidecars (the fold needs actual data)
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: worker-telemetry-*
+          path: /tmp/telemetry-in
+          merge-multiple: true
+          if-no-files-found: ignore
 
       - name: Fold worker telemetry + append orchestrator row
         if: always()
         run: |
           mkdir -p /tmp/telemetry-in
-          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in || true
+          ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars this cycle (fold will be empty)'
+          python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 
       - name: Upload orchestrator telemetry + logs
         if: always()

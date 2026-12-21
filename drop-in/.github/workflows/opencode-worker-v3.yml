@@ -85,6 +85,28 @@ jobs:
         with:
           cache-read-only: false
 
+      - name: Resolve lane from dispatch input or schedule (P1 fix - crons must not all collapse to audio)
+        env:
+          DISPATCHED_ROLE: ${{ github.event.inputs.role }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          # Blind-Critic round-1 fix: scheduled runs previously defaulted every
+          # lane to 'audio' (three phantom-parallel audio crons + three dead
+          # lanes). Map each cron expression to its lane explicitly.
+          if [ -n "${DISPATCHED_ROLE:-}" ] && [ "${DISPATCHED_ROLE}" != "" ]; then
+            ROLE="${DISPATCHED_ROLE}"
+          else
+            case "${SCHEDULE:-}" in
+              "13 1/6 * * *") ROLE="audio";;
+              "37 2/6 * * *") ROLE="ui-core";;
+              "53 4/6 * * *") ROLE="ui-ai";;
+              "19 5/6 * * *") ROLE="db-search";;
+              *) ROLE="audio";;
+            esac
+          fi
+          echo "resolved lane: ${ROLE} (dispatched='${DISPATCHED_ROLE:-}', schedule='${SCHEDULE:-}')"
+          echo "ROLE_ID=${ROLE}" >> "$GITHUB_ENV"
+
       - name: Install OpenCode v2 CLI
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash
@@ -95,17 +117,17 @@ jobs:
         run: |
           bash -c 'source .github/scripts/factory_common_v3_additions.sh && write_scout_agent'
 
-      - name: Assert strict model allowlist (zero-downgrade rule)
+      - name: Assert strict T1/T2 model policy (zero-downgrade rule)
         run: |
-          bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_model_allowlisted "${OPENCODE_MODEL_INPUT:?}"' || {
-            echo '::error::dispatched model is off the strict allowlist — refusing to run on a weaker model (rework debt)'; exit 2; }
+          bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_t1t2_model "${OPENCODE_MODEL_INPUT:?}"' || {
+            echo '::error::dispatched model is off the T1/T2 primary allowlist (deepseek-v4.1-flash-free#max | muse-ember-1.1-free only) — refusing to run a session on a weaker model (rework debt)'; exit 2; }
         env:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
-      - name: Run Gen-3 lane worker (claim + ring + gates + telemetry)
+      - name: Run Gen-3.5 lane worker (claim + allowlist + gates + telemetry)
         env:
           GH_TOKEN: ${{ github.token }}
-          ROLE_ID: ${{ github.event.inputs.role || 'audio' }}
+          ROLE_ID: ${{ env.ROLE_ID || 'audio' }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
           CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}

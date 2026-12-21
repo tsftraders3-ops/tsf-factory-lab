@@ -1,30 +1,50 @@
 #!/usr/bin/env bash
-# prune_wip.sh — hygiene sweeper (Gen-3): delete merged/stale wip/* branches,
+# prune_wip.sh — hygiene sweeper (Gen-3.5): delete merged/stale wip/* branches,
 # close their P0 issues, and sweep stale NON-BRANCH claim leases
-# (refs/factory/leases/* — Gen-3.5: invisible to git branch -r, never fires
-# on: push). Policy: only branches matching refs/heads/wip/* AND (merged into
-# integration OR older than PRUNE_TTL_DAYS) are deleted. Never touches lane/*
-# or lease refs younger than TTL. Safe to run repeatedly (idempotent).
+# (refs/factory/leases/* — invisible to git branch -r, never fires on: push).
+#
+# Gen-3.5 hardening (Blind-Critic round 1): fail-closed semantics —
+#   * unknown branch age (failed git show) => SKIP, never delete;
+#   * every delete is an expected-value delete against the observed SHA
+#     (no TOCTOU: force-pushed-new-work between read and delete is safe);
+#   * ls-remote failures abort the sweep instead of silently pruning nothing.
+# Policy: only branches matching refs/heads/wip/* AND (merged into integration
+# OR older than PRUNE_TTL_DAYS) are deleted. Never touches lane/* or lease refs
+# younger than TTL. Idempotent.
 set -uo pipefail
 INTEGRATION="${1:-native-kotlin-compose}"
 PRUNE_TTL_DAYS="${PRUNE_TTL_DAYS:-7}"
-mapfile -t WIPS < <(git ls-remote origin 'refs/heads/wip/*' | awk '{print $2}')
+
+rc=0
+WIP_LIST="$(git ls-remote origin 'refs/heads/wip/*')" || { echo "::error::ls-remote failed — aborting prune (fail-closed)" >&2; exit 2; }
+mapfile -t WIPS < <(printf '%s\n' "$WIP_LIST" | awk '{print $2}')
+[ ${#WIPS[@]} -eq 0 ] && WIPS=()
 echo "wip branches found: ${#WIPS[@]}"
 for ref in "${WIPS[@]}"; do
+  [ -n "$ref" ] || continue
   sha="$(git ls-remote origin "$ref" | awk '{print $1}')"
-  git fetch -q origin "+${ref}:${ref}" 2>/dev/null || true
-  merged=0; stale=0
+  [ -n "$sha" ] || { echo "::warning::cannot read tip of $ref — skipping (fail-closed)"; continue; }
+  git fetch -q origin "+${ref}:${ref#refs/heads/}" 2>/dev/null || true
+  merged=0; stale=0; age_days="UNKNOWN"
   if git merge-base --is-ancestor "$sha" "origin/${INTEGRATION}" 2>/dev/null; then merged=1; fi
-  age_days=$(( ( $(date +%s) - "$(git show -s --format=%ct "$sha" 2>/dev/null || echo 0)" ) / 86400 ))
-  [ "$age_days" -ge "$PRUNE_TTL_DAYS" ] && stale=1
+  ct="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo "::warning::age unreadable for $ref — skipping (fail-closed)"; continue; }
+  if [ -n "$ct" ] && [ "$ct" -gt 0 ] 2>/dev/null; then
+    age_days=$(( ( $(date +%s) - ct ) / 86400 ))
+    [ "$age_days" -ge "$PRUNE_TTL_DAYS" ] && stale=1
+  else
+    echo "::warning::age unreadable for $ref — skipping (fail-closed)"; continue
+  fi
   if [ "$merged" -eq 1 ] || [ "$stale" -eq 1 ]; then
     why="merged"; [ "$stale" -eq 1 ] && [ "$merged" -ne 1 ] && why="stale(${age_days}d)"
-    if git push origin --delete "$ref" >/dev/null 2>&1; then
+    # expected-value delete: only if the remote tip is still the SHA we judged.
+    if git push origin --force-with-lease="refs/heads/${ref#refs/heads/}:$sha" --delete "$ref" >/dev/null 2>&1; then
       echo "PRUNED ${ref} (${why})"
     else
-      echo "::warning::could not prune ${ref}"
+      echo "::warning::could not prune ${ref} (tip moved or delete rejected — safe: nothing destroyed)"
+      rc=1
     fi
   fi
 done
-bash .github/scripts/claim_task.sh sweep || true
-echo "prune complete"
+bash "$(dirname "$0")/claim_task.sh" sweep || rc=1
+echo "prune complete (rc=$rc)"
+exit $rc

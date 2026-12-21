@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# workflow_lint.sh — the silent-trigger killer (Gen-3).
+# workflow_lint.sh — the silent-trigger killer (Gen-3.5, Blind-Critic-hardened).
 #
 # LIVE POST-MORTEM (this engagement, 2026-12-21): a workflow file containing an
 # embedded heredoc at column 0 became invalid YAML on the default branch. GitHub
@@ -7,21 +7,39 @@
 # 422 "Workflow does not have 'workflow_dispatch' trigger" while the registered
 # workflow list still showed it "active". The factory looked alive and was dead.
 #
-# This gate fails CI BEFORE that class of bug can land:
-#   1. every .github/workflows/*.yml parses as YAML (python yaml.safe_load)
-#   2. every workflow declares at least one trigger under `on:`/`true`
-#   3. known-required workflows (REQUIRED list below) keep their required keys
-#   4. actionlint (if installed) for deeper static checks
+# Blind-Critic round-1 fix: "mapping + some trigger" is NOT enough. This gate
+# now checks structure, not just existence:
+#   1. every .github/workflows/*.yml parses as YAML (duplicate-key detection on)
+#   2. declares at least one trigger under `on:`/`true`
+#   3. `jobs` is a mapping of jobs each with runs-on and steps (or uses)
+#   4. every cron expression has 5-6 fields with sane-ish fields
+#   5. REQUIRED workflows (the factory's critical files) exist and keep their
+#      workflow_dispatch trigger
+#   6. actionlint (if installed) for deeper static checks
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 rc=0
 for f in .github/workflows/*.yml .github/workflows/*.yaml; do
   [ -f "$f" ] || continue
   python3 - "$f" <<'PY' || rc=1
-import sys, yaml
+import re, sys
+import yaml
+
 path = sys.argv[1]
+
+class NoDuplicateKeyLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
 try:
-    doc = yaml.safe_load(open(path, encoding="utf-8"))
+    doc = yaml.load(open(path, encoding="utf-8"), Loader=NoDuplicateKeyLoader)
 except Exception as e:
     print(f"LINT-FAIL {path}: invalid YAML: {e}")
     sys.exit(1)
@@ -32,12 +50,61 @@ triggers = doc.get("on") or doc.get(True) or doc.get("true")
 if not triggers:
     print(f"LINT-FAIL {path}: no triggers under 'on:'")
     sys.exit(1)
-print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers}")
+jobs = doc.get("jobs")
+if not isinstance(jobs, dict) or not jobs:
+    print(f"LINT-FAIL {path}: jobs must be a non-empty mapping")
+    sys.exit(1)
+for name, job in jobs.items():
+    if not isinstance(job, dict):
+        print(f"LINT-FAIL {path}: job '{name}' is not a mapping")
+        sys.exit(1)
+    if "uses" not in job and "runs-on" not in job:
+        print(f"LINT-FAIL {path}: job '{name}' has neither 'runs-on' nor 'uses'")
+        sys.exit(1)
+    steps = job.get("steps")
+    if steps is not None and not isinstance(steps, list):
+        print(f"LINT-FAIL {path}: job '{name}' steps must be a list")
+        sys.exit(1)
+# cron sanity: 5 or 6 fields, minute/hour numeric-ish
+schedules = []
+if isinstance(triggers, dict) and isinstance(triggers.get("schedule"), list):
+    schedules = [s.get("cron", "") for s in triggers["schedule"] if isinstance(s, dict)]
+for cron in schedules:
+    fields = cron.split()
+    if len(fields) not in (5, 6):
+        print(f"LINT-FAIL {path}: cron '{cron}' has {len(fields)} fields (need 5-6)")
+        sys.exit(1)
+    if not re.match(r"^[0-9*/,-]+$", fields[0]) or not re.match(r"^[0-9*/,-]+$", fields[1]):
+        print(f"LINT-FAIL {path}: cron '{cron}' minute/hour fields malformed")
+        sys.exit(1)
+print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")
 PY
 done
+
+# REQUIRED workflows must exist and be dispatchable (config-driven, not vibes)
+REQUIRED="${REQUIRED_WORKFLOWS:-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml}"
+for wf in $REQUIRED; do
+  if [ ! -f "$wf" ]; then
+    echo "LINT-FAIL: REQUIRED workflow missing: $wf"
+    rc=1
+  else
+    python3 - "$wf" <<'PY' || rc=1
+import sys, yaml
+path = sys.argv[1]
+doc = yaml.safe_load(open(path, encoding="utf-8"))
+triggers = doc.get("on") or doc.get(True) or {}
+has_dispatch = "workflow_dispatch" in (triggers if isinstance(triggers, dict) else {})
+if not has_dispatch:
+    print(f"LINT-FAIL {path}: REQUIRED workflow lost workflow_dispatch trigger")
+    sys.exit(1)
+print(f"LINT-OK {path}: REQUIRED + dispatchable")
+PY
+  fi
+done
+
 if command -v actionlint >/dev/null 2>&1; then
   actionlint -shellcheck=- || rc=1
 else
-  echo "::notice::actionlint not installed; YAML+trigger check only"
+  echo "::notice::actionlint not installed; YAML+trigger+structure+REQUIRED+cron checks applied (actionlint optional bonus)"
 fi
 exit $rc

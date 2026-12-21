@@ -69,18 +69,27 @@ def append(row: dict) -> None:
 
 
 def fold(dirpath: str) -> int:
-    n = 0
+    n = bad = 0
     for p in sorted(Path(dirpath).glob("*.json")):
         try:
             rows = json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            bad += 1
+            print(f"::warning::skipping malformed sidecar {p.name}")
             continue
         if isinstance(rows, dict):
             rows = [rows]
+        if not isinstance(rows, list):
+            bad += 1
+            print(f"::warning::skipping scalar sidecar {p.name}")
+            continue
         for row in rows:
+            if not isinstance(row, dict):
+                bad += 1
+                continue
             append(row)
             n += 1
-    print(f"folded {n} row(s) from {dirpath}")
+    print(f"folded {n} row(s) from {dirpath} (skipped {bad} bad)")
     return n
 
 
@@ -89,16 +98,22 @@ def _load_rows(days: int) -> list[dict]:
         return []
     cutoff = time.time() - days * 86400
     rows = []
-    for line in LEDGER.read_text(encoding="utf-8").splitlines():
+    for line in LEDGER.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
-            rows.append(json.loads(line))
+            row = json.loads(line)
         except json.JSONDecodeError:
             continue
-    return [
-        r for r in rows
-        if time.mktime(time.strptime(r.get("ts", "1970-01-01T00:00:00Z"),
-                                     "%Y-%m-%dT%H:%M:%SZ")) >= cutoff
-    ]
+        if not isinstance(row, dict):
+            continue
+        rows.append(row)
+    def _ts(r):
+        import calendar
+        try:
+            return calendar.timegm(time.strptime(r.get("ts", "1970-01-01T00:00:00Z"),
+                                                "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, TypeError):
+            return 0.0
+    return [r for r in rows if _ts(r) >= cutoff]
 
 
 def per_model_verdict(rows: list[dict]) -> list[dict]:
@@ -129,11 +144,27 @@ def report(days: int = 7) -> int:
     if not rows:
         print(f"no rows in last {days}d")
         return 0
-    qs = sorted(float(r.get("queue_wait_s", 0)) for r in rows)
+    def _num(r, k, d=0.0):
+        try:
+            return float(r.get(k, d))
+        except (TypeError, ValueError):
+            return d
+    qs = sorted(_num(r, "queue_wait_s") for r in rows)
     rl = sum(1 for r in rows if r.get("rate_limited")) / len(rows)
     mc = sum(1 for r in rows if r.get("conflicts")) / len(rows)
+    # smoke flake streak: consecutive runs with smoke != "pass"
+    streak = 0
+    for r in sorted(rows, key=lambda r: r.get("ts", ""), reverse=True):
+        if r.get("smoke") is not None and r.get("smoke") != "pass":
+            streak += 1
+        else:
+            break
+    # app_verified trend: latest non-null value vs the first in the window
+    av_series = [r.get("app_verified") for r in sorted(rows, key=lambda r: r.get("ts", ""))
+                 if isinstance(r.get("app_verified"), (int, float))]
+    av_delta = (av_series[-1] - av_series[0]) if len(av_series) >= 2 else 0
     q_p50 = qs[len(qs) // 2]
-    print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%}")
+    print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta}")
     print("per-model verdicts (Gen-3.5):")
     verdicts = per_model_verdict(rows)
     for v in verdicts:
@@ -147,6 +178,10 @@ def report(days: int = 7) -> int:
         alarms.append(f"rate_limited {rl:.0%} > {ALARMS['rate_limited_fraction']:.0%}")
     if mc > ALARMS["merge_conflict_fraction"]:
         alarms.append(f"conflicts {mc:.0%} > {ALARMS['merge_conflict_fraction']:.0%}")
+    if streak >= ALARMS["smoke_flake_streak"]:
+        alarms.append(f"smoke flake streak {streak} >= {ALARMS['smoke_flake_streak']}")
+    if av_delta <= ALARMS["app_verified_delta"]:
+        alarms.append(f"app_verified delta {av_delta} <= {ALARMS['app_verified_delta']}")
     reworks = [float(r.get("rework_cost_min", 0.0)) for r in rows if "rework_cost_min" in r]
     if reworks and statistics.median(reworks) > ALARMS["rework_cost_p50_min"]:
         alarms.append(
@@ -242,6 +277,40 @@ class SelfTest(unittest.TestCase):
         self.assertEqual(by["m1"]["rework_p50_min"], 15.0)
         self.assertAlmostEqual(by["m1"]["invariants_per_100k_mean"], 2.0)
         self.assertEqual(by["m2"]["runs"], 1)
+
+    def test_alarms_smoke_streak_and_app_verified(self):
+        rows = [{"ts": "2026-12-20T01:00:00Z", "smoke": "pass"},
+                {"ts": "2026-12-20T02:00:00Z", "smoke": "fail"},
+                {"ts": "2026-12-20T03:00:00Z", "smoke": "fail"}]  # latest 2 runs failing
+        streak = 0
+        for r in sorted(rows, key=lambda r: r["ts"], reverse=True):
+            if r.get("smoke") is not None and r.get("smoke") != "pass":
+                streak += 1
+            else:
+                break
+        self.assertEqual(streak, 2)
+        av = [100, 118, 120, 117]
+        self.assertEqual(av[-1] - av[0], 17)
+
+    def test_fold_skips_scalar_and_bad_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "good.json").write_text('[{"model": "m", "ts": "2026-12-21T00:00:00Z"}]')
+            (Path(td) / "scalar.json").write_text('42')
+            (Path(td) / "broken.json").write_text('{oops')
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                n = fold(td)
+                content = LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []
+                self.assertEqual(n, 1)
+                self.assertEqual(len(content), 1)
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
 
     def test_report_fires_model_alarm(self):
         rows = [

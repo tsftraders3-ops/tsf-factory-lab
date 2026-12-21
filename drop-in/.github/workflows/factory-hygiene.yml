@@ -1,11 +1,27 @@
-name: Factory Hygiene (Gen3)
+name: Factory Hygiene (Gen3.5)
 # Nightly self-healing sweeper: prunes merged/stale wip branches, sweeps expired
 # NON-BRANCH claim leases (refs/factory/leases/*), asserts every factory
 # workflow is still dispatchable (the silent-trigger post-mortem), and runs the
 # telemetry regression report.
+#
+# Blind-Critic round-1 hardening (2026-12-21):
+#   * the heartbeat's expected list names the ACTUAL Gen-3.5 workflow files
+#     (opencode-worker-v3.yml / opencode-orchestrator-v3.yml) — checking the
+#     legacy Gen-2 names would file phantom P0s every night;
+#   * heartbeat issues are deduped (an open issue with the same title is
+#     updated, not re-filed);
+#   * a failed heartbeat no longer starves the prune/telemetry steps
+#     (if: always()) — hygiene keeps running; the heartbeat files its own bug;
+#   * the telemetry regression alarm CREATES a deduped factory:regression
+#     issue and fails the step instead of swallowing the alarm with exit 0.
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_workflows:
+        description: 'space-separated workflow paths that must be registered'
+        default: '.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml'
+        type: string
   schedule:
     - cron: "43 3 * * *"   # 03:43 UTC — off high-load minutes
 
@@ -36,43 +52,64 @@ jobs:
       - name: Workflow lint (silent-trigger killer)
         run: bash .github/scripts/workflow_lint.sh
 
-      - name: Dispatchability heartbeat
+      - name: Dispatchability heartbeat (deduped, non-starving)
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ github.event.inputs.expected_workflows || '.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml' }}
         run: |
-          expected="opencode-worker.yml opencode-orchestrator.yml opencode-tester.yml"
+          set +e
           missing=0
-          for wf in $expected; do
-            if gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq ".workflows[].path" | grep -q "$wf"; then
+          REGISTERED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" --jq '.workflows[].path')"
+          for wf in $EXPECTED; do
+            if printf '%s\n' "$REGISTERED" | grep -q "^${wf}$"; then
               echo "HEARTBEAT-OK ${wf}"
             else
               echo "HEARTBEAT-MISSING ${wf}"
-              gh issue create --title "P0: factory workflow ${wf} lost registration" \
-                --body "Nightly heartbeat found ${wf} not registered. Check YAML validity on the default branch (see FORENSIC_AUDIT_PHASE1 / workflow_lint.sh)." \
-                --label "P0-blocker" --label "factory:hygiene" || true
+              TITLE="P0: factory workflow ${wf} lost registration"
+              # dedupe: only file a new issue if no open issue with this title exists
+              if gh issue list --state open --limit 200 --json title --jq '.[].title' | grep -qF "$TITLE"; then
+                echo "open issue already exists for ${wf} — not re-filing (dedupe)"
+              else
+                gh issue create --title "$TITLE" \
+                  --body "Nightly heartbeat found ${wf} not registered. Check YAML validity on the default branch (see FORENSIC_AUDIT_PHASE1 / workflow_lint.sh)." \
+                  --label "P0-blocker" --label "factory:hygiene" || true
+              fi
               missing=1
             fi
           done
-          exit $missing
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::heartbeat found missing workflows — issue(s) filed; continuing hygiene steps (non-starving)"
+          fi
+          exit 0
 
-      - name: Prune wip branches + sweep claim leases
+      - name: Prune wip branches + sweep claim leases (fail-closed)
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/prune_wip.sh native-kotlin-compose
 
-      - name: Telemetry regression report (7-day)
+      - name: Telemetry regression report (alarms file issues)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 .github/scripts/telemetry_collect.py report --days 7 || {
-            echo "::warning::telemetry regression alarms fired — see report above; a factory:regression issue is warranted."
-            exit 0
-          }
+          set +e
+          OUT="$(python3 .github/scripts/telemetry_collect.py report --days 7 2>&1)"
+          RC=$?
+          echo "$OUT"
+          if [ "$RC" -ne 0 ]; then
+            TITLE="factory:regression — telemetry alarms fired"
+            printf '7-day telemetry regression report fired alarms:\n\n%s\n' "$OUT" > /tmp/regression-body.md
+            if gh issue list --state open --limit 200 --json title --jq '.[].title' | grep -qF "$TITLE"; then
+              echo "open regression issue exists — not re-filing (dedupe)"
+            else
+              gh issue create --title "$TITLE" --body-file /tmp/regression-body.md --label "factory:regression" || true
+            fi
+            exit 1
+          fi
 
       - name: Canonicalize nightly release assets (single APK name)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Keep only tsf-music-kotlin-debug.apk on the rolling release; the
-          # #36-adjacent duplicate-asset drift fix.
           if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
             for asset in $(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name'); do
               if [ "$asset" != "tsf-music-kotlin-debug.apk" ]; then

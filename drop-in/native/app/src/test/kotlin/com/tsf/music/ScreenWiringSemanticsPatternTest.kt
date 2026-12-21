@@ -8,7 +8,7 @@ import org.robolectric.annotation.Config
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.onNodeWithText
+import org.junit.Ignore
 
 /**
  * Gen-3.5 PATTERN — JVM Robolectric + Compose UI Semantics wiring check.
@@ -58,6 +58,10 @@ class ScreenWiringSemanticsPatternTest {
     val compose = createComposeRule()
 
     @Test
+    @Ignore("PATTERN TEMPLATE — copy per screen and fill with REAL assertions before it counts. " +
+            "Blind-Critic round-1 fix: an empty setContent + onRoot().assertExists() is a " +
+            "hollow green in the unit-test scoreboard; this template must not count as a test " +
+            "until real screen + real state + real semantic assertions are filled in.")
     fun screenRendersRealWiredContent() {
         // PATTERN: real state, real screen, semantic assertions on wiring.
         // Replace the example block with the module's REAL screen + state:

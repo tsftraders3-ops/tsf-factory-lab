@@ -20,17 +20,44 @@
     "\\b[A-Za-z0-9]*(Demo|Stub|Fake|Scaffold)[A-Za-z0-9]*\\s*\\("
   ],
   "required_bindings": [
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt", "symbol": "AndroidSqliteDriver", "role": "real sqlite driver binding (not a stub store)"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt", "symbol": "AppContentDb", "role": "content database graph"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt", "symbol": "ContentStoreImpl", "role": "content store production impl"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt", "symbol": "DownloadManager", "role": "downloads graph"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt", "symbol": "TsfStore", "role": "key-value store binding"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt", "symbol": "PlaybackMindbeatProvider", "role": "mindbeat playback provider wiring"},
-    {"file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt", "symbol": "AndroidSqliteDriver", "role": "application-level sqlite wiring"}
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
+      "symbol": "AndroidSqliteDriver",
+      "role": "real sqlite driver binding (not a stub store)"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
+      "symbol": "AppContentDb",
+      "role": "content database graph"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
+      "symbol": "ContentStoreImpl",
+      "role": "content store production impl"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
+      "symbol": "DownloadManager",
+      "role": "downloads graph"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
+      "symbol": "TsfStore",
+      "role": "key-value store binding"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt",
+      "symbol": "PlaybackMindbeatProvider",
+      "role": "mindbeat playback provider wiring"
+    },
+    {
+      "file": "native/app/src/main/kotlin/com/tsf/music/TsfApplication.kt",
+      "symbol": "AndroidSqliteDriver",
+      "role": "application-level sqlite wiring"
+    }
   ],
   "required_manifest_services": [
-    "PlaybackService",
-    "MediaSessionService"
+    "PlaybackService"
   ],
   "scan_roots": [
     "native/app/src/main",
@@ -40,5 +67,6 @@
   "allow_paths": [
     "native/feature/core/src/test/",
     "native/feature/ai/src/test/"
-  ]
+  ],
+  "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service — PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21)."
 }
