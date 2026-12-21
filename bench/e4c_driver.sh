@@ -165,35 +165,44 @@ fi
 
 # ---------------------------------------------------------------- pool probe --
 if [ "$VARIANT" = "pool" ]; then
-  # The experiment: after the primary's free-limit death (or budget end),
-  # immediately probe the OTHER allowlist family on the SAME runner/IP.
+  # The experiment (Blind-Critic round-2 redesign): after the primary's
+  # free-limit death, probe the OTHER allowlist family on the SAME runner/IP
+  # with the SAME SUSTAINED-SESSION SHAPE that killed the primary —
+  # single-shot probes are the invocation shape that measurably does NOT
+  # free-limit, so they cannot support a pool-independence conclusion.
   M="$(parse_session "$DIR/session.jsonl")"
   FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
   if [ "$FL" = "1" ]; then
-    echo "POOL: primary died free-limited; probing $SWITCH_MODEL on same IP"
+    echo "POOL: primary died free-limited; sustained-probing $SWITCH_MODEL on same IP"
     sleep "$GAP_S"
-    for probe in 1 2; do
-      P0="$(date +%s)"
-      timeout --signal=TERM --kill-after=15s 90s opencode run --standalone --auto --archived \
-        --format json --model "$SWITCH_MODEL" "Reply with exactly POOL_PROBE_OK_${probe} and nothing else." \
-        > "$DIR/probe-${probe}.jsonl" 2> "$DIR/probe-${probe}.err"
-      PRC=$?; P1="$(date +%s)"
-      PM="$(parse_session "$DIR/probe-${probe}.jsonl")"
-      PFL="$(field "$PM" "1 if d.get('free_limited') else 0")"; PFL="${PFL:-0}"
-      POK="$(grep -c "POOL_PROBE_OK_${probe}" "$DIR/probe-${probe}.jsonl" 2>/dev/null || true)"; POK="${POK:-0}"
-      case "$POK" in ''|*[!0-9]*) POK=0;; esac
-      emit pool "switch_probe_${probe}" "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$PRC,\"ok_text\":$POK,\"free_limit\":$PFL,\"turn_s\":$(( P1 - P0 ))"
-      echo "POOL-B probe=$probe switch=$SWITCH_MODEL rc=$PRC ok_text=$POK free_limit=$PFL"
-      sleep "$GAP_S"
-    done
-    # control: is primary still limited (not transient)?
-    timeout --signal=TERM --kill-after=15s 60s opencode run --standalone --auto --archived \
-      --format json --model "$MODEL" "Reply with exactly POOL_CTRL and nothing else." \
+    # switch-model sustained probe (same task shape, short budget)
+    S0="$(date +%s)"
+    timeout --signal=TERM --kill-after=20s 300s \
+      opencode run --standalone --auto --archived --format json \
+      --model "$SWITCH_MODEL" "$(sustained_prompt 0)" \
+      > "$DIR/probe-switch.jsonl" 2> "$DIR/probe-switch.err"
+    SRC=$?; S1="$(date +%s)"
+    SM="$(parse_session "$DIR/probe-switch.jsonl")"
+    SFL="$(field "$SM" "1 if d.get('free_limited') else 0")"; SFL="${SFL:-0}"
+    STIN="$(field "$SM" "(d.get('tokens') or {}).get('input',0)")"; STIN="${STIN:-0}"
+    STOOLS="$(field "$SM" "d.get('tool_calls',0)")"; STOOLS="${STOOLS:-0}"
+    emit pool switch_sustained_probe "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"free_limit\":$SFL,\"tok_in\":$STIN,\"tool_calls\":$STOOLS,\"turn_s\":$(( S1 - S0 ))"
+    echo "POOL-B sustained switch=$SWITCH_MODEL rc=$SRC free_limit=$SFL tok_in=$STIN tools=$STOOLS turn_s=$((S1-S0))"
+    sleep "$GAP_S"
+    # control: the SAME sustained shape on the SAME model that died — a clean
+    # control here (free_limit=1) shows the sustained shape still trips for the
+    # dead pool, making a clean switch probe genuinely informative.
+    C0="$(date +%s)"
+    timeout --signal=TERM --kill-after=20s 300s \
+      opencode run --standalone --auto --archived --format json \
+      --model "$MODEL" "$(sustained_prompt 0)" \
       > "$DIR/probe-ctrl.jsonl" 2> "$DIR/probe-ctrl.err"
+    CRC=$?; C1="$(date +%s)"
     CM="$(parse_session "$DIR/probe-ctrl.jsonl")"
     CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
-    emit pool control "\"model\":\"$MODEL\",\"free_limit\":$CFL"
-    echo "POOL-C control primary free_limit=$CFL"
+    CTIN="$(field "$CM" "(d.get('tokens') or {}).get('input',0)")"; CTIN="${CTIN:-0}"
+    emit pool control_sustained "\"model\":\"$MODEL\",\"rc\":$CRC,\"free_limit\":$CFL,\"tok_in\":$CTIN,\"turn_s\":$(( C1 - C0 ))"
+    echo "POOL-C sustained control $MODEL rc=$CRC free_limit=$CFL tok_in=$CTIN"
   else
     echo "POOL: primary survived budget without free-limit (no death to probe)"
     emit pool no_death "\"primary\":\"$MODEL\""

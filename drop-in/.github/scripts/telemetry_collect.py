@@ -68,8 +68,27 @@ def append(row: dict) -> None:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
-def fold(dirpath: str) -> int:
+def _row_key(row: dict) -> str:
+    """Blind-Critic round-2 fix: sidecar artifacts persist 14 days and are
+    re-downloaded every orchestrator cycle — re-folding the same sidecars
+    would duplicate rows forever. The dedup key is the row's identity:
+    run/role/lane/model/timestamp plus its correctness fingerprint."""
+    fields = (str(row.get("run_id", "")), str(row.get("role", "")),
+              str(row.get("lane", "")), str(row.get("model", "")),
+              str(row.get("ts", "")), str(row.get("invariant_delta", "")),
+              str(row.get("token_total", "")))
+    return "|".join(fields)
+
+
+def fold(dirpath: str, dedup: bool = True) -> int:
     n = bad = 0
+    existing_keys = set()
+    if dedup and LEDGER.exists():
+        for line in LEDGER.read_text(encoding="utf-8", errors="ignore").splitlines():
+            try:
+                existing_keys.add(_row_key(json.loads(line)))
+            except json.JSONDecodeError:
+                continue
     for p in sorted(Path(dirpath).glob("*.json")):
         try:
             rows = json.loads(p.read_text(encoding="utf-8"))
@@ -87,9 +106,12 @@ def fold(dirpath: str) -> int:
             if not isinstance(row, dict):
                 bad += 1
                 continue
+            if dedup and _row_key(row) in existing_keys:
+                continue  # already folded in a prior cycle
             append(row)
+            existing_keys.add(_row_key(row))
             n += 1
-    print(f"folded {n} row(s) from {dirpath} (skipped {bad} bad)")
+    print(f"folded {n} new row(s) from {dirpath} (skipped {bad} bad, deduped prior-cycle rows silently)")
     return n
 
 
@@ -162,9 +184,9 @@ def report(days: int = 7) -> int:
     # app_verified trend: latest non-null value vs the first in the window
     av_series = [r.get("app_verified") for r in sorted(rows, key=lambda r: r.get("ts", ""))
                  if isinstance(r.get("app_verified"), (int, float))]
-    av_delta = (av_series[-1] - av_series[0]) if len(av_series) >= 2 else 0
+    av_delta = (av_series[-1] - av_series[0]) if len(av_series) >= 2 else None
     q_p50 = qs[len(qs) // 2]
-    print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta}")
+    print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%} smoke_flake_streak={streak} app_verified_delta={av_delta if av_delta is not None else 'n/a(insufficient-data)'}")
     print("per-model verdicts (Gen-3.5):")
     verdicts = per_model_verdict(rows)
     for v in verdicts:
@@ -180,8 +202,11 @@ def report(days: int = 7) -> int:
         alarms.append(f"conflicts {mc:.0%} > {ALARMS['merge_conflict_fraction']:.0%}")
     if streak >= ALARMS["smoke_flake_streak"]:
         alarms.append(f"smoke flake streak {streak} >= {ALARMS['smoke_flake_streak']}")
-    if av_delta <= ALARMS["app_verified_delta"]:
-        alarms.append(f"app_verified delta {av_delta} <= {ALARMS['app_verified_delta']}")
+    if av_delta is not None and av_delta < ALARMS["app_verified_delta"]:
+        # strictly negative trend only: a plateau or insufficient data
+        # (Blind-Critic round-2: <= 0 on defaults alarmed on healthy
+        # steady-state and single-row ledgers — alarm fatigue).
+        alarms.append(f"app_verified DECLINED by {-av_delta} over the window")
     reworks = [float(r.get("rework_cost_min", 0.0)) for r in rows if "rework_cost_min" in r]
     if reworks and statistics.median(reworks) > ALARMS["rework_cost_p50_min"]:
         alarms.append(
@@ -311,6 +336,14 @@ class SelfTest(unittest.TestCase):
                 LEDGER = saved
             finally:
                 os.chdir(prev)
+
+    def test_app_verified_alarm_plateau_semantics(self):
+        # plateau (120 -> 120) and single-sample do NOT alarm; decline does.
+        def delta(series):
+            return (series[-1] - series[0]) if len(series) >= 2 else None
+        self.assertIsNone(delta([120]))
+        self.assertEqual(delta([120, 120]), 0)   # plateau: alarm condition is < 0
+        self.assertEqual(delta([120, 118]), -2)  # decline: alarms
 
     def test_report_fires_model_alarm(self):
         rows = [

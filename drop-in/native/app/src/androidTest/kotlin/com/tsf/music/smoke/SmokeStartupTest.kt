@@ -69,11 +69,26 @@ class SmokeStartupTest {
                 "(got ${runtime.exceptionOrNull()?.javaClass?.name})",
             runtime.isSuccess,
         )
+        // Blind-Critic round-2: isSuccess alone passes for a hollow container
+        // returning a stub object — assert the CONCRETE classes.
+        val rt = runtime.getOrNull()
+        assertNotNull("TsfContainer.get() must return a non-null Runtime", rt)
+        assertEquals(
+            "Runtime must be the concrete TsfContainer.Runtime (was ${rt?.javaClass?.name})",
+            com.tsf.music.TsfContainer.Runtime::class.java,
+            rt?.javaClass,
+        )
         val graph = runCatching { com.tsf.music.TsfContainer.audioGraph() }
         assertTrue(
-            "TsfContainer.audioGraph() must resolve the concrete TsfAudioGraph " +
-                "(got ${graph.exceptionOrNull()?.javaClass?.name})",
+            "TsfContainer.audioGraph() must resolve (got ${graph.exceptionOrNull()?.javaClass?.name})",
             graph.isSuccess,
+        )
+        val g = graph.getOrNull()
+        assertNotNull("audioGraph() must return a non-null graph", g)
+        assertEquals(
+            "audioGraph() must return the concrete TsfAudioGraph (was ${g?.javaClass?.name})",
+            com.tsf.music.TsfAudioGraph::class.java,
+            g?.javaClass,
         )
     }
 

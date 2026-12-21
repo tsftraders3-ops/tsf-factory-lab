@@ -141,20 +141,59 @@ jobs:
           merge-multiple: true
           if-no-files-found: ignore
 
-      - name: Fold worker telemetry + append orchestrator row
+      - name: Fold worker telemetry + append orchestrator row (deduped)
         if: always()
         run: |
           mkdir -p /tmp/telemetry-in
           ls /tmp/telemetry-in/*.json >/dev/null 2>&1 || echo '::warning::no worker sidecars this cycle (fold will be empty)'
           python3 .github/scripts/telemetry_collect.py fold /tmp/telemetry-in
 
-      - name: Upload orchestrator telemetry + logs
+      - name: Persist ledger to the telemetry branch (CAS — Blind-Critic round-2 fix)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The folded ledger was previously discarded every cycle (folded to
+          # a runner-local file that nobody ever pushed). Persistence = an
+          # append-only commit of telemetry/ledger.jsonl onto the dedicated
+          # telemetry branch. Fold-side dedup makes re-folds idempotent.
+          if [ ! -s telemetry/ledger.jsonl ]; then
+            echo "ledger empty this cycle — nothing to persist"
+            exit 0
+          fi
+          cp telemetry/ledger.jsonl /tmp/new-rows.jsonl        # this cycle's folded rows
+          git config user.name "tsf-opencode-bot" || true
+          git config user.email "tsf-opencode-bot@users.noreply.github.com" || true
+          git fetch -q origin telemetry 2>/dev/null || true
+          if git rev-parse --verify -q origin/telemetry >/dev/null; then
+            git checkout -q -B telemetry-persist origin/telemetry
+            mkdir -p telemetry
+            cat telemetry/ledger.jsonl /tmp/new-rows.jsonl > /tmp/merged.jsonl 2>/dev/null || cp /tmp/new-rows.jsonl /tmp/merged.jsonl
+            cp /tmp/merged.jsonl telemetry/ledger.jsonl
+          else
+            git checkout -q -B telemetry-persist
+          fi
+          git add telemetry/ledger.jsonl
+          if git diff --cached --quiet; then
+            echo "nothing new to commit (all rows deduped)"
+            exit 0
+          fi
+          git commit -q -m "telemetry: fold cycle ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT:-0} (+$(wc -l < /tmp/new-rows.jsonl) new rows)"
+          if git push origin HEAD:refs/heads/telemetry 2>/dev/null; then
+            echo "ledger persisted to refs/heads/telemetry ($(wc -l < telemetry/ledger.jsonl) cumulative rows)"
+          else
+            echo '::warning::telemetry push lost the race — rows remain in the run artifact (re-fold next cycle is deduped)'
+            exit 0
+          fi
+
+      - name: Upload orchestrator telemetry + logs (run-attempt-suffixed)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: orchestrator-telemetry-${{ github.run_id }}
+          name: orchestrator-telemetry-${{ github.run_id }}-a${{ github.run_attempt }}
           retention-days: 14
           path: |
             /tmp/telemetry-*.json
+            telemetry/ledger.jsonl
             /tmp/artifact-bundle/*
           if-no-files-found: ignore

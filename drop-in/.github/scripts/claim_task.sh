@@ -39,9 +39,9 @@ fetch_lease() { # fetch_lease <task> -> 0 iff remote lease fetched to local mirr
   git fetch -q origin "+$(lease_ref "$task"):$(local_ref "$task")" 2>/dev/null
 }
 
-lease_sha() { # lease_sha <task> -> sha of locally-fetched lease (empty on failure)
+lease_sha() { # lease_sha <task> -> full SHA of locally-fetched lease, or empty (verified)
   local task="$1"
-  git rev-parse "$(local_ref "$task")" 2>/dev/null || true
+  git rev-parse --verify -q "$(local_ref "$task")^{commit}" 2>/dev/null || true
 }
 
 lease_age_minutes() { # lease_age_minutes <task> -> "<age>" or "UNKNOWN"
@@ -56,6 +56,13 @@ lease_age_minutes() { # lease_age_minutes <task> -> "<age>" or "UNKNOWN"
 lease_owner_run_id() { # lease_owner_run_id <sha> -> run id recorded in the lease commit
   local sha="$1"
   git show -s --format=%B "$sha" 2>/dev/null | grep -oE 'by run [^ ]+' | head -1 | awk '{print $3}'
+}
+
+is_full_sha() { # is_full_sha <s> -> 0 iff a 40-hex full SHA (guards bogus rev-parse output)
+  case "$1" in
+    ""|*[!0-9a-fA-F]*) return 1 ;;
+    *) [ "${#1}" -eq 40 ] || return 1 ;;
+  esac
 }
 
 expected_value_delete() { # expected_value_delete <ref> <observed-sha> -> 0 iff deleted-if-matched
@@ -77,8 +84,8 @@ do_claim() {
     local age sha
     age="$(lease_age_minutes "$task")"
     sha="$(lease_sha "$task")"
-    if [ "$age" = "UNKNOWN" ] || [ -z "$sha" ]; then
-      echo "CLAIM_LOST factory/leases/$task (age unreadable — fail-closed, not stealing)"
+    if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
+      echo "CLAIM_LOST factory/leases/$task (age/SHA unreadable — fail-closed, not stealing)"
       return 1
     fi
     if [ "$age" -gt "$TTL_MINUTES" ]; then
@@ -94,10 +101,22 @@ do_claim() {
   fi
   local empty_tree lease_commit
   empty_tree="$(git hash-object -t tree /dev/null)"
-  lease_commit="$(git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} at $(date -u +%FT%TZ)")"
-  # CAS: pushing a brand-new lease commit to an EXISTING lease ref is a
-  # non-fast-forward and is rejected by the server — the mutex itself.
-  if git push origin "$lease_commit:$(lease_ref "$task")" >/dev/null 2>&1; then
+  [ "${#empty_tree}" -eq 40 ] || { echo "claim: hash-object failed" >&2; return 2; }
+  # Blind-Critic round-2 fix: per-attempt nonce in the lease message so two
+  # claimers in the same second can never mint the identical commit (the
+  # loser's push would otherwise be a no-op "up-to-date" and BOTH would
+  # believe they hold the lease).
+  lease_commit="$(git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce $(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) at $(date -u +%FT%TZ)")"
+  # validate the commit before pushing: an empty/failed lease_commit would
+  # turn the refspec into an empty-source DELETE.
+  if ! is_full_sha "$lease_commit"; then
+    echo "claim: commit-tree failed (no git ident?) — refusing to push a delete-shaped refspec" >&2
+    return 2
+  fi
+  # CAS (Blind-Critic round-2): --force-with-lease=<ref>: (empty expected)
+  # requires the ref to NOT exist — an atomic create-if-absent that also
+  # rejects when an identical commit is already at the ref.
+  if git push origin --force-with-lease="$(lease_ref "$task"):" "$lease_commit:$(lease_ref "$task")" >/dev/null 2>&1; then
     echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local})"
     return 0
   fi
@@ -114,22 +133,34 @@ do_release() {
   fetch_lease "$task" || true
   local sha owner
   sha="$(lease_sha "$task")"
-  if [ -n "$sha" ] && [ "${FORCE_RELEASE:-0}" != "1" ]; then
-    owner="$(lease_owner_run_id "$sha")"
-    me="${GITHUB_RUN_ID:-local}"
-    if [ -n "$owner" ] && [ "$owner" != "$me" ] && [ "$me" != "local" ]; then
-      echo "REFUSED factory/leases/$task release: owned by run ${owner}, caller is ${me} (set FORCE_RELEASE=1 to break glass)" >&2
-      return 1
+  if is_full_sha "$sha"; then
+    if [ "${FORCE_RELEASE:-0}" != "1" ]; then
+      owner="$(lease_owner_run_id "$sha")"
+      me="${GITHUB_RUN_ID:-local}"
+      if [ -z "$owner" ]; then
+        # Blind-Critic round-2: unparseable owner is FAIL-CLOSED (a forged or
+        # corrupt lease is not releasable without the break-glass flag).
+        echo "REFUSED factory/leases/$task release: owner unparseable (set FORCE_RELEASE=1 to break glass)" >&2
+        return 1
+      fi
+      if [ "$owner" != "$me" ] && [ "$me" != "local" ]; then
+        echo "REFUSED factory/leases/$task release: owned by run ${owner}, caller is ${me} (set FORCE_RELEASE=1 to break glass)" >&2
+        return 1
+      fi
     fi
-  fi
-  if [ -n "$sha" ]; then
     expected_value_delete "$(lease_ref "$task")" "$sha" \
       && echo "RELEASED factory/leases/$task (ownership verified)" \
-      || { echo "::warning::factory/leases/$task changed before release"; return 0; }
-  else
+      || { echo "::warning::factory/leases/$task changed before release (not deleted; nothing lost)"; return 0; }
+  elif [ "${FORCE_RELEASE:-0}" = "1" ]; then
+    # break-glass only: no SHA observed, plain delete accepted explicitly.
     git push origin --delete "$(lease_ref "$task")" >/dev/null 2>&1 \
-      && echo "RELEASED factory/leases/$task (owner unreadable — plain delete)" \
-      || echo "::warning::factory/leases/$task delete failed"
+      && echo "RELEASED factory/leases/$task (FORCE_RELEASE, SHA-unverified)" \
+      || echo "::warning::factory/leases/$task force delete failed"
+  else
+    # Blind-Critic round-2: unknown SHA + no break-glass = FAIL (a plain delete
+    # here would be exactly the TOCTOU the header claims to close).
+    echo "REFUSED factory/leases/$task release: SHA unreadable (set FORCE_RELEASE=1 to break glass)" >&2
+    return 1
   fi
   return 0
 }
@@ -142,7 +173,7 @@ do_sweep() {
     fetch_lease "$task" || { unreadable=$((unreadable+1)); continue; }  # fail-closed: skip
     age="$(lease_age_minutes "$task")"
     sha="$(lease_sha "$task")"
-    if [ "$age" = "UNKNOWN" ] || [ -z "$sha" ]; then
+    if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
       unreadable=$((unreadable+1)); continue  # never delete what we cannot read
     fi
     if [ "$age" -gt "$TTL_MINUTES" ]; then

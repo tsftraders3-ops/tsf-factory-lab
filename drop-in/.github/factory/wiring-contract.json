@@ -14,11 +14,6 @@
     "syncedLyricsByTrack\\s*=\\s*null",
     "remember\\s*\\{\\s*mutableStateOf\\(emptyList<Track>\\(\\)\\)\\s*\\}"
   ],
-  "forbidden_identifier_patterns": [
-    "import\\s+[a-zA-Z0-9_.]*(Demo|Stub|Fake|Scaffold)[A-Za-z0-9]*",
-    "\\b(class|object|interface|fun)\\s+[A-Za-z0-9]*(Demo|Stub|Fake|Scaffold)[A-Za-z0-9]*\\b",
-    "\\b[A-Za-z0-9]*(Demo|Stub|Fake|Scaffold)[A-Za-z0-9]*\\s*\\("
-  ],
   "required_bindings": [
     {
       "file": "native/app/src/main/kotlin/com/tsf/music/TsfContainer.kt",
@@ -68,5 +63,6 @@
     "native/feature/core/src/test/",
     "native/feature/ai/src/test/"
   ],
-  "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service — PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21)."
+  "_manifest_note": "XML-verified requirement: the manifest must declare a real <service android:name=\"...PlaybackService\"/> element. MediaSessionService is intentionally NOT required as a separate manifest service — PlaybackService extends Media3's MediaSessionService; the binding proof lives in the androidTest smoke (resolveService + startService on the real media framework). The pre-hardening substring check was satisfied by unrelated text; the XML-true check exposed this and the contract was corrected (Blind-Critic round-1 fix chain, 2026-12-21).",
+  "_identifier_patterns_note": "Removed (Blind-Critic round 2): raw regex identifier patterns bypassed the scanner's calibrated CamelCase-segment logic and matched Material3's Scaffold( and ordinary identifiers (StubbedThing, Demonstrate). The verify_wiring.py segment scanner (comments/strings stripped, single-segment words exempt, Scaffold/scaffold exempt) is the single identifier authority."
 }

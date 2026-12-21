@@ -131,9 +131,13 @@ def scan_violations(tree_root: str, contract: dict) -> list[dict]:
             continue
         raw = path.read_text(encoding="utf-8", errors="ignore")
         code = strip_comments_and_strings(raw)
+        # Blind-Critic round-2 fix: symbols are scanned against the RAW text
+        # (string-stripped code erases the evidence for string-argument stubs
+        # like TODO("wire later")). Known debt names in shipped files are a
+        # finding wherever they appear — comments/strings included.
         for symbol in contract.get("forbidden_symbols", []):
             if symbol in raw:
-                for lineno, line in enumerate(code.splitlines(), 1):
+                for lineno, line in enumerate(raw.splitlines(), 1):
                     if symbol in line:
                         violations.append({
                             "file": rel, "line": lineno, "rule": f"FORBIDDEN_SYMBOL:{symbol}",
@@ -180,9 +184,14 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             continue
         code = strip_comments_and_strings(
             path.read_text(encoding="utf-8", errors="ignore"))
-        used = bool(
-            re.search(rf"(?:[\.\(\s:=]|^import\s+[a-zA-Z0-9_.]*\.){re.escape(symbol)}\b", code)
-        )
+        # Blind-Critic round-2 fix: a binding is a NON-IMPORT reference.
+        # Import lines are removed first (an unused import no longer satisfies
+        # the check); any remaining mention — construction Symbol(...), type
+        # annotation val x: Symbol, generic listOf<Symbol>(), assignment —
+        # counts as usage (the negative identifier patterns police stub
+        # substitutions on the other side of the gate).
+        code_no_imports = re.sub(r"^[ \t]*import\s+.*$", "", code, flags=re.M)
+        used = re.search(rf"\b{re.escape(symbol)}\b", code_no_imports) is not None
         if not used:
             problems.append(f"MISSING_REQUIRED_BINDING:{symbol} not used in {file}")
     return problems
