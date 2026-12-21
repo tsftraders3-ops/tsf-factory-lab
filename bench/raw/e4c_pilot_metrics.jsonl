@@ -1,0 +1,12 @@
+{"kind":"mechanics","status":"model_accept_rc_0","elapsed_s":3,"model":"opencode/deepseek-v4.1-flash-free#max","ok_text":1}
+{"kind":"mechanics","status":"continuation_rc_1","elapsed_s":4,"session":"ses_e4c_mech_0","continuation_evidence":"none"}
+{"kind":"mechanics","status":"subagent_rc_1","elapsed_s":7,"subagent_events":"none","scout_model":"opencode/muse-ember-1.1-free"}
+{"kind":"mechanics","status":"model_accept_rc_0","elapsed_s":1,"model":"opencode/muse-ember-1.1-free","ok_text":1}
+{"kind":"mechanics","status":"continuation_rc_1","elapsed_s":2,"session":"ses_e4c_mech_1","continuation_evidence":"none"}
+{"kind":"mechanics","status":"subagent_rc_1","elapsed_s":4,"subagent_events":"none","scout_model":"opencode/hy4-flash-free"}
+{"kind":"mechanics","status":"model_accept_rc_0","elapsed_s":4,"model":"opencode/hy4-flash-free","ok_text":1}
+{"kind":"mechanics","status":"continuation_rc_1","elapsed_s":6,"session":"ses_e4c_mech_2","continuation_evidence":"none"}
+{"kind":"mechanics","status":"subagent_rc_1","elapsed_s":7,"subagent_events":"none","scout_model":"opencode/muse-ember-1.1-free"}
+{"kind":"mechanics","status":"model_accept_rc_0","elapsed_s":1,"model":"opencode/muse-ember-1.1-free#max","ok_text":1}
+{"kind":"mechanics","status":"continuation_rc_1","elapsed_s":3,"session":"ses_e4c_mech_3","continuation_evidence":"none"}
+{"kind":"mechanics","status":"subagent_rc_1","elapsed_s":4,"subagent_events":"none","scout_model":"opencode/hy4-flash-free"}

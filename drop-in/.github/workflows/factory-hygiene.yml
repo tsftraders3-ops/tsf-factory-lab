@@ -1,7 +1,8 @@
 name: Factory Hygiene (Gen3)
 # Nightly self-healing sweeper: prunes merged/stale wip branches, sweeps expired
-# claim leases, asserts every factory workflow is still dispatchable (the
-# silent-trigger post-mortem), and runs the telemetry regression report.
+# NON-BRANCH claim leases (refs/factory/leases/*), asserts every factory
+# workflow is still dispatchable (the silent-trigger post-mortem), and runs the
+# telemetry regression report.
 
 on:
   workflow_dispatch:

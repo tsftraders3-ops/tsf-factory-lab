@@ -1,21 +1,33 @@
 #!/usr/bin/env python3
 """telemetry_collect.py — fold worker/lanes/gate metrics into telemetry/ledger.jsonl.
 
-Single-writer model: the orchestrator post-step appends rows; workers upload JSON
-sidecar artifacts that this script folds in. The ledger lives on the
+Gen-3.5 schema additions (Phase-7 directive):
+  * rework_cost_min — worker minutes spent on commits later reverted or
+    flagged by the Integration/QA gates (rework debt made visible per run).
+  * invariant_delta — green lock-tests restored (or destroyed) by the run.
+  * invariant_delta_per_100k_tokens — invariant_delta * 100000 / token_total,
+    computed at append time; the token-efficiency-of-correctness metric that
+    qualifies models (E7's headline number).
+
+Single-writer model: the orchestrator post-step appends rows; workers upload
+JSON sidecar artifacts that this script folds in. The ledger lives on the
 `telemetry` branch as append-only JSONL (compacted nightly).
 
 Usage:
   telemetry_collect.py append <json-row>        # from stdin or arg
-  telemetry_collect.py fold <artifact-dir>       # fold worker sidecars *.json
-  telemetry_collect.py report [--days 7]        # trend summary + regression alarms
+  telemetry_collect.py fold <artifact-dir>      # fold worker sidecars *.json
+  telemetry_collect.py report [--days 7]        # trend + regression alarms
+  telemetry_collect.py selftest                 # offline unit tests
 Exit: 0 always except usage errors; `report` exit 1 when a regression alarm fires.
 """
 from __future__ import annotations
 
 import json
+import statistics
 import sys
+import tempfile
 import time
+import unittest
 from pathlib import Path
 
 LEDGER = Path("telemetry/ledger.jsonl")
@@ -25,12 +37,33 @@ ALARMS = {
     "merge_conflict_fraction": 0.10,
     "smoke_flake_streak": 2,
     "app_verified_delta": 0,
+    "rework_cost_p50_min": 30,
+    "min_invariant_per_100k": 0.5,
+    "min_runs_per_model_verdict": 3,
 }
+
+
+def enrich(row: dict) -> dict:
+    """Normalize the Gen-3.5 fields; derive per-100k efficiency at append time."""
+    if "model" in row and not isinstance(row.get("model"), str):
+        row["model"] = str(row["model"])
+    for key in ("rework_cost_min", "invariant_delta", "token_total"):
+        if key in row:
+            try:
+                row[key] = float(row[key])
+            except (TypeError, ValueError):
+                row[key] = 0.0
+    delta = row.get("invariant_delta")
+    tokens = row.get("token_total")
+    if delta is not None and tokens not in (None, 0):
+        row["invariant_delta_per_100k_tokens"] = delta * 100000.0 / float(tokens)
+    return row
 
 
 def append(row: dict) -> None:
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     row.setdefault("ts", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    enrich(row)
     with LEDGER.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
 
@@ -51,10 +84,9 @@ def fold(dirpath: str) -> int:
     return n
 
 
-def report(days: int = 7) -> int:
+def _load_rows(days: int) -> list[dict]:
     if not LEDGER.exists():
-        print("no ledger yet")
-        return 0
+        return []
     cutoff = time.time() - days * 86400
     rows = []
     for line in LEDGER.read_text(encoding="utf-8").splitlines():
@@ -62,8 +94,38 @@ def report(days: int = 7) -> int:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    rows = [r for r in rows if time.mktime(time.strptime(r.get("ts", "1970-01-01T00:00:00Z"),
-                                                        "%Y-%m-%dT%H:%M:%SZ")) >= cutoff]
+    return [
+        r for r in rows
+        if time.mktime(time.strptime(r.get("ts", "1970-01-01T00:00:00Z"),
+                                     "%Y-%m-%dT%H:%M:%SZ")) >= cutoff
+    ]
+
+
+def per_model_verdict(rows: list[dict]) -> list[dict]:
+    """Per-model: run count, median rework cost, mean invariants per 100k tokens."""
+    by_model: dict[str, list[dict]] = {}
+    for r in rows:
+        m = r.get("model")
+        if m:
+            by_model.setdefault(str(m), []).append(r)
+    out = []
+    for model, mrows in sorted(by_model.items()):
+        rework = [float(r.get("rework_cost_min", 0.0)) for r in mrows]
+        effs = [
+            float(r["invariant_delta_per_100k_tokens"])
+            for r in mrows if "invariant_delta_per_100k_tokens" in r
+        ]
+        out.append({
+            "model": model,
+            "runs": len(mrows),
+            "rework_p50_min": statistics.median(rework) if rework else 0.0,
+            "invariants_per_100k_mean": statistics.fmean(effs) if effs else None,
+        })
+    return out
+
+
+def report(days: int = 7) -> int:
+    rows = _load_rows(days)
     if not rows:
         print(f"no rows in last {days}d")
         return 0
@@ -72,6 +134,12 @@ def report(days: int = 7) -> int:
     mc = sum(1 for r in rows if r.get("conflicts")) / len(rows)
     q_p50 = qs[len(qs) // 2]
     print(f"rows={len(rows)} queue_p50={q_p50:.0f}s rate_limited={rl:.0%} conflicts={mc:.0%}")
+    print("per-model verdicts (Gen-3.5):")
+    verdicts = per_model_verdict(rows)
+    for v in verdicts:
+        eff = v["invariants_per_100k_mean"]
+        eff_s = f"{eff:.2f}" if eff is not None else "n/a"
+        print(f"  {v['model']}: runs={v['runs']} rework_p50={v['rework_p50_min']:.0f}m invariants_per_100k={eff_s}")
     alarms = []
     if q_p50 > ALARMS["queue_wait_p50_s"]:
         alarms.append(f"queue_wait_p50 {q_p50:.0f}s > {ALARMS['queue_wait_p50_s']}s")
@@ -79,6 +147,18 @@ def report(days: int = 7) -> int:
         alarms.append(f"rate_limited {rl:.0%} > {ALARMS['rate_limited_fraction']:.0%}")
     if mc > ALARMS["merge_conflict_fraction"]:
         alarms.append(f"conflicts {mc:.0%} > {ALARMS['merge_conflict_fraction']:.0%}")
+    reworks = [float(r.get("rework_cost_min", 0.0)) for r in rows if "rework_cost_min" in r]
+    if reworks and statistics.median(reworks) > ALARMS["rework_cost_p50_min"]:
+        alarms.append(
+            f"rework_cost_p50 {statistics.median(reworks):.0f}m > {ALARMS['rework_cost_p50_min']}m")
+    for v in verdicts:
+        if (v["runs"] >= ALARMS["min_runs_per_model_verdict"]
+                and v["invariants_per_100k_mean"] is not None
+                and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
+            alarms.append(
+                f"model {v['model']} invariants_per_100k="
+                f"{v['invariants_per_100k_mean']:.2f} < {ALARMS['min_invariant_per_100k']} "
+                "(qualification regression — investigate before more dispatches)")
     if alarms:
         print("REGRESSION ALARMS:")
         for a in alarms:
@@ -89,22 +169,98 @@ def report(days: int = 7) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
+    if not argv:
         print(__doc__)
         return 2
-    mode = argv[1]
+    mode = argv[0]
     if mode == "append":
-        payload = argv[2] if len(argv) > 2 else sys.stdin.read()
+        payload = argv[1] if len(argv) > 1 else sys.stdin.read()
         append(json.loads(payload))
         print("appended 1 row")
         return 0
     if mode == "fold":
-        return 0 if fold(argv[2]) else 0
+        if len(argv) < 2:
+            print("fold: artifact-dir required", file=sys.stderr)
+            return 2
+        return 0 if fold(argv[1]) else 0
     if mode == "report":
         days = int(argv[argv.index("--days") + 1]) if "--days" in argv else 7
         return report(days)
+    if mode == "selftest":
+        return run_selftest()
     print(__doc__)
     return 2
+
+
+# --------------------------------------------------------------------- tests --
+class SelfTest(unittest.TestCase):
+
+    def test_enrich_derives_per_100k(self):
+        row = enrich({"model": "opencode/deepseek-v4.1-flash-free#max",
+                      "invariant_delta": 1, "token_total": 98000})
+        self.assertAlmostEqual(row["invariant_delta_per_100k_tokens"],
+                               1.0204081632653061)
+
+    def test_enrich_zero_tokens_no_div(self):
+        row = enrich({"invariant_delta": 1, "token_total": 0})
+        self.assertNotIn("invariant_delta_per_100k_tokens", row)
+
+    def test_enrich_garbage_coerced(self):
+        row = enrich({"rework_cost_min": "lots", "invariant_delta": None})
+        self.assertEqual(row["rework_cost_min"], 0.0)
+        self.assertEqual(row["invariant_delta"], 0.0)
+
+    def test_append_persists_enriched_row(self):
+        with tempfile.TemporaryDirectory() as td:
+            import os
+            prev = os.getcwd()
+            os.chdir(td)
+            try:
+                global LEDGER
+                saved = LEDGER
+                LEDGER = Path(td) / "telemetry/ledger.jsonl"
+                append({"model": "opencode/muse-ember-1.1-free",
+                        "invariant_delta": 2, "token_total": 50000,
+                        "rework_cost_min": 12})
+                line = LEDGER.read_text().strip()
+                row = json.loads(line)
+                self.assertAlmostEqual(row["invariant_delta_per_100k_tokens"], 4.0)
+                self.assertIn("ts", row)
+                LEDGER = saved
+            finally:
+                os.chdir(prev)
+
+    def test_per_model_verdict_aggregates(self):
+        rows = [
+            {"model": "m1", "rework_cost_min": 10, "invariant_delta_per_100k_tokens": 1.0},
+            {"model": "m1", "rework_cost_min": 20, "invariant_delta_per_100k_tokens": 3.0},
+            {"model": "m2", "rework_cost_min": 5, "invariant_delta_per_100k_tokens": 0.2},
+        ]
+        v = per_model_verdict(rows)
+        by = {x["model"]: x for x in v}
+        self.assertEqual(by["m1"]["runs"], 2)
+        self.assertEqual(by["m1"]["rework_p50_min"], 15.0)
+        self.assertAlmostEqual(by["m1"]["invariants_per_100k_mean"], 2.0)
+        self.assertEqual(by["m2"]["runs"], 1)
+
+    def test_report_fires_model_alarm(self):
+        rows = [
+            {"model": "weak-model", "queue_wait_s": 1, "rework_cost_min": 1,
+             "invariant_delta_per_100k_tokens": 0.1} for _ in range(4)
+        ]
+        alarms = []
+        for v in per_model_verdict(rows):
+            if (v["runs"] >= ALARMS["min_runs_per_model_verdict"]
+                    and v["invariants_per_100k_mean"] is not None
+                    and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
+                alarms.append(v["model"])
+        self.assertEqual(alarms, ["weak-model"])
+
+
+def run_selftest() -> int:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(SelfTest)
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    return 0 if result.wasSuccessful() else 1
 
 
 if __name__ == "__main__":

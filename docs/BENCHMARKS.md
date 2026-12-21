@@ -61,12 +61,62 @@ sequential 1-turn calls spaced 30 s (60 calls over ~5 min from 6 distinct
 Azure IPs): **60/60 ok, 0 rate-limited, 0 other failures**.
 
 **Interpretation (honest):** light per-call traffic from runner IPs at 6-wide
-concurrency does not trip the free tier. The production 429 storms arise from
-**sustained agentic sessions** (the Gen-2 worker prompt documents the free
-window dying after ~30–55 min of a real coding session — thousands of tokens
-per minute with tool calls). The full session-scale collision curve
-(sessions × minutes until `provider.free-limit`) remains open for measurement
-by the E4b harness with `calls`/`gap_s` re-tuned to session workloads (§6).
+concurrency does not trip the free tier — at 04:20 UTC. See E4c for what
+happens at busy hours.
+
+## E4c — Session-scale 429 & sub-agent collision curve (Gen-3.5, strict allowlist)
+
+Re-tuned `bench-opencode-load.yml` + `bench/e4c_driver.sh` v3 (single-invocation
+sustained sessions — the production worker shape: the agent tool-loop makes the
+many turns). Runs: pilot 50749042407, wave1 50749983207, wave2 50751551377
+(all 2026-12-21, lab repo; raw JSONL in artifacts, metrics archived locally).
+
+| Measurement | Result |
+|---|---|
+| Model acceptance (4 configs: deepseek#max, muse bare, muse#max, hy4 bare) | **4/4 ok** (rc=0, exact-reply verified) — the strict allowlist is real and the `#max` variant is accepted |
+| Trivial single-turn probes (all waves, incl. immediately after session deaths) | **clean throughout the day** (E4b 60/60 at 04:20; mechanics 6/6 at 07:11; pool probes 2+2 at 07:30) |
+| Real agentic sessions, 14 concurrent (wave2, 07:29–07:31 UTC) | **3 completed, 11 instant `provider.free-limit` at 0–1 s** (1–2 internal turns, ≤5.4k tokens) — deepseek#max, muse-ember, and hy4 alike |
+| Quota-pool independence (pool variant, same runner IP) | **deepseek dies → muse probes CLEAN ×2; muse dies → deepseek probes CLEAN ×2** — the two families have independent pools; the co-primary failover is real redundancy |
+| Minutes-to-429 / tokens-before-429 on a clean window | **not yet measurable** — no clean window survived long enough at busy hours; the harness records them automatically when a window opens (nightly re-run recommended) |
+| Sub-agent fan-out collision | fanout jobs died at the same free-limit gate as solo (11/11) — heavy fan-out is infeasible at busy hours; scouts are a context-budget tool, not a throughput multiplier on the free tier |
+| Hour-of-day trajectory | 04:20 clean (E4b) → 07:11 mixed (pilot: first calls clean, follow-ups 429) → 07:18 mixed (2 clean / 5 dead) → 07:29 all-429 — the anonymous pool degrades through the (UTC) morning |
+
+**The two deep findings:**
+1. **The free tier gates the session pattern, not the IP alone**: single-turn
+   probes stay clean even seconds after a sustained session died on the same
+   IP (pool-variant control probes), while fresh runner IPs running real
+   sessions 429 instantly. Multi-invocation `-s` continuation calls 429'd
+   13/13 — single-invocation sessions are the production shape and the only
+   viable one.
+2. **E7's 4 concurrent sessions produced 3 greens in the same window** the
+   E4c sessions died in — session admission is lottery-like at busy hours
+   (≈1–3 concurrent), which sizes the factory's real-session concurrency to
+   **1–2 serialized sessions with probe-before-session + honest
+   checkpoint-exit** (the Gen-3.5 posture; zero-downgrade rule intact).
+
+## E7 — Deterministic model qualification benchmark (Gen-3.5)
+
+`bench-qualify.yml` on `tsf-music-bench-slice` (run 50751554259; preflight
+50749482167). Deterministic injected regression (c-engagement-coef:
+`1.2 * eng` → `1.1 * eng` in `Rank.kt`, caught by exactly ONE test —
+preflight-verified among 3 candidates: a-lyric-bonus also 1-test, 
+b-personalization-norm 3-tests rejected), 62-test module, same prompt, same
+tree, 4 model configurations:
+
+| Config | Wall-clock | Gradle gate | invariant_delta | tokens | **invariants/100k** | tool calls | errors |
+|---|---|---|---|---|---|---|---|
+| deepseek#max solo | 53 s | **green** | +1 | 20,233 | **4.94** | 5 (read,read,shell,edit,shell) | 0 |
+| muse-ember solo | 52 s | **green** | +1 | 18,139 | **5.51** | 9 | 0 |
+| deepseek#max + muse scout | 37 s | **green** | +1 | 20,290 | 4.93 | 5 (scout never spawned — task too small) | 0 |
+| deepseek#max + hy4 scout | 2 s | red | 0 | 0 | n/a | 0 | 1 (instant free-limit) |
+
+All three completing configs produced the **exact correct fix** (restored
+`1.2 * eng` at Rank.kt line 259 — the models' own summaries cite line 259;
+zero test files touched; net-zero diff vs the pre-bug tree). Honest notes:
+the scout was never exercised (the task was small enough to solve directly —
+sub-agent value case remains unmeasured, see §Not-measured); the hy4-sub
+config lost to the free-limit lottery, not to model quality (its runner got
+an instant-429 session).
 
 ## E3 — Gradle build benchmarks (real TSF-MUSIC tree, `gradle-bench.yml`)
 
@@ -152,11 +202,17 @@ session scale.
 
 ## Not measured in this engagement (explicit honesty)
 
-1. Session-scale 429 collision curve (needs E4b with real agentic sessions;
-   harness ready, credentials unnecessary — anonymous free tier works).
-2. androidTest/emulator timing benchmarks (KVM AVD snapshot caching etc.) —
+1. ~~Session-scale 429 collision curve~~ **measured now (E4c, above)** — but
+   minutes-to-429 on a CLEAN window (a session running to its natural
+   quota death) is still open: every sustained-session attempt at busy hours
+   died instantly. Nightly E4c re-run recommended.
+2. Sub-agent fan-out throughput/collision on a task large enough to trigger
+   delegation — E7's bug was solved directly (scout never spawned); E4c
+   fanout jobs died at the free-limit gate. The harness exists; the clean
+   window doesn't.
+3. androidTest/emulator timing benchmarks (KVM AVD snapshot caching etc.) —
    design targets only (GEN3_ARCHITECTURE §4); not executed because the
    production tree has 0 androidTest sources to run.
-3. Merge-conflict rate as a function of lane count — needs longitudinal runs
-   of the real factory; the ledger (Gen-3) is the instrument that will produce
+4. Merge-conflict rate as a function of lane count — needs longitudinal runs
+   of the real factory; the ledger (Gen-3.5) is the instrument that will produce
    it in production.

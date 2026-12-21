@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # prune_wip.sh — hygiene sweeper (Gen-3): delete merged/stale wip/* branches,
-# close their P0 issues, and sweep stale claim leases.
-# Policy: only branches matching refs/heads/wip/* AND (merged into integration
-# OR older than PRUNE_TTL_DAYS) are deleted. Never touches lane/* or lease refs
-# younger than TTL. Safe to run repeatedly (idempotent).
+# close their P0 issues, and sweep stale NON-BRANCH claim leases
+# (refs/factory/leases/* — Gen-3.5: invisible to git branch -r, never fires
+# on: push). Policy: only branches matching refs/heads/wip/* AND (merged into
+# integration OR older than PRUNE_TTL_DAYS) are deleted. Never touches lane/*
+# or lease refs younger than TTL. Safe to run repeatedly (idempotent).
 set -uo pipefail
 INTEGRATION="${1:-native-kotlin-compose}"
 PRUNE_TTL_DAYS="${PRUNE_TTL_DAYS:-7}"

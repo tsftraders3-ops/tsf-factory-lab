@@ -1,8 +1,9 @@
-name: OpenCode Worker (Gen3)
-# Gen-3 worker: atomic queue claim + model failover ring + dispatch jitter +
-# telemetry sidecar. Wraps the proven Gen-2 run_worker.sh engine (probe,
-# retryAfterMs-aware backoff, boundary guard, force-with-lease publication) —
-# see drop-in migration guide for the engine patch order.
+name: OpenCode Worker (Gen3.5)
+# Gen-3.5 worker: atomic queue claim + STRICT allowlist models (zero-downgrade
+# rule) + scout sub-agent harness + dispatch jitter + telemetry sidecar
+# (rework_cost_min + invariant_delta_per_100k_tokens). Wraps the proven
+# Gen-2 run_worker.sh engine (probe, retryAfterMs-aware backoff, boundary
+# guard, force-with-lease publication) — see migration guide for the patch order.
 
 on:
   workflow_dispatch:
@@ -13,7 +14,7 @@ on:
         type: choice
         options: [audio, ui-core, ui-ai, db-search]
       model:
-        description: OpenCode model override (ring head)
+        description: 'OpenCode model (STRICT allowlist: deepseek-v4.1-flash-free#max | muse-ember-1.1-free only)'
         required: false
         default: opencode/deepseek-v4.1-flash-free#max
         type: string
@@ -89,6 +90,17 @@ jobs:
           curl -fsSL https://opencode.ai/v2/install | bash
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Write scout sub-agent harness (read-only delegated reads)
+        run: |
+          bash -c 'source .github/scripts/factory_common_v3_additions.sh && write_scout_agent'
+
+      - name: Assert strict model allowlist (zero-downgrade rule)
+        run: |
+          bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_model_allowlisted "${OPENCODE_MODEL_INPUT:?}"' || {
+            echo '::error::dispatched model is off the strict allowlist — refusing to run on a weaker model (rework debt)'; exit 2; }
+        env:
+          OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
       - name: Run Gen-3 lane worker (claim + ring + gates + telemetry)
         env:

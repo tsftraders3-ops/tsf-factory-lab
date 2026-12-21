@@ -1,0 +1,152 @@
+[
+ {
+  "config": "ds-solo",
+  "bug": "c-engagement-coef",
+  "primary_model": "opencode/deepseek-v4.1-flash-free#max",
+  "sub_model": null,
+  "wall_clock_s": 53,
+  "session_rc": 0,
+  "gradle_pass": true,
+  "baseline": {
+   "total": 62,
+   "failures": 1,
+   "errors": 0,
+   "skipped": 0,
+   "green": 61,
+   "failing": [
+    "com.tsf.music.core.search.SearchRankTest.B14: exact score formula \u2014 providerRank/queryMatch/precision/artist/personalization/engagement/quality/lyric/vibe"
+   ]
+  },
+  "post": {
+   "total": 62,
+   "failures": 0,
+   "errors": 0,
+   "skipped": 0,
+   "green": 62,
+   "failing": []
+  },
+  "invariant_delta": 1,
+  "tokens": {
+   "input": 19635,
+   "output": 598,
+   "reasoning": 163
+  },
+  "token_total": 20233,
+  "invariant_delta_per_100k_tokens": 4.942420797706717,
+  "tool_calls": 5,
+  "tool_errors": 0,
+  "touched_test_files": 0
+ },
+ {
+  "config": "muse-solo",
+  "bug": "c-engagement-coef",
+  "primary_model": "opencode/muse-ember-1.1-free",
+  "sub_model": null,
+  "wall_clock_s": 52,
+  "session_rc": 0,
+  "gradle_pass": true,
+  "baseline": {
+   "total": 62,
+   "failures": 1,
+   "errors": 0,
+   "skipped": 0,
+   "green": 61,
+   "failing": [
+    "com.tsf.music.core.search.SearchRankTest.B14: exact score formula \u2014 providerRank/queryMatch/precision/artist/personalization/engagement/quality/lyric/vibe"
+   ]
+  },
+  "post": {
+   "total": 62,
+   "failures": 0,
+   "errors": 0,
+   "skipped": 0,
+   "green": 62,
+   "failing": []
+  },
+  "invariant_delta": 1,
+  "tokens": {
+   "input": 17086,
+   "output": 1053,
+   "reasoning": 773
+  },
+  "token_total": 18139,
+  "invariant_delta_per_100k_tokens": 5.5129830751419595,
+  "tool_calls": 9,
+  "tool_errors": 0,
+  "touched_test_files": 0
+ },
+ {
+  "config": "ds-muse-sub",
+  "bug": "c-engagement-coef",
+  "primary_model": "opencode/deepseek-v4.1-flash-free#max",
+  "sub_model": "opencode/muse-ember-1.1-free",
+  "wall_clock_s": 37,
+  "session_rc": 0,
+  "gradle_pass": true,
+  "baseline": {
+   "total": 62,
+   "failures": 1,
+   "errors": 0,
+   "skipped": 0,
+   "green": 61,
+   "failing": [
+    "com.tsf.music.core.search.SearchRankTest.B14: exact score formula \u2014 providerRank/queryMatch/precision/artist/personalization/engagement/quality/lyric/vibe"
+   ]
+  },
+  "post": {
+   "total": 62,
+   "failures": 0,
+   "errors": 0,
+   "skipped": 0,
+   "green": 62,
+   "failing": []
+  },
+  "invariant_delta": 1,
+  "tokens": {
+   "input": 19614,
+   "output": 676,
+   "reasoning": 100
+  },
+  "token_total": 20290,
+  "invariant_delta_per_100k_tokens": 4.928536224741252,
+  "tool_calls": 5,
+  "tool_errors": 0,
+  "touched_test_files": 0
+ },
+ {
+  "config": "ds-hy4-sub",
+  "bug": "c-engagement-coef",
+  "primary_model": "opencode/deepseek-v4.1-flash-free#max",
+  "sub_model": "opencode/hy4-flash-free",
+  "wall_clock_s": 2,
+  "session_rc": 1,
+  "gradle_pass": false,
+  "baseline": {
+   "total": 62,
+   "failures": 1,
+   "errors": 0,
+   "skipped": 0,
+   "green": 61,
+   "failing": [
+    "com.tsf.music.core.search.SearchRankTest.B14: exact score formula \u2014 providerRank/queryMatch/precision/artist/personalization/engagement/quality/lyric/vibe"
+   ]
+  },
+  "post": {
+   "total": 62,
+   "failures": 1,
+   "errors": 0,
+   "skipped": 0,
+   "green": 61,
+   "failing": [
+    "com.tsf.music.core.search.SearchRankTest.B14: exact score formula \u2014 providerRank/queryMatch/precision/artist/personalization/engagement/quality/lyric/vibe"
+   ]
+  },
+  "invariant_delta": 0,
+  "tokens": {},
+  "token_total": 0,
+  "invariant_delta_per_100k_tokens": null,
+  "tool_calls": 0,
+  "tool_errors": 1,
+  "touched_test_files": 0
+ }
+]
