@@ -35,3 +35,16 @@ potential** — and ship a battle-tested Gen-3 factory package Agent 1 can adopt
    Envelope (≤16 concurrent jobs, bounded dispatch cadence, no abuse patterns).
 3. The reference repos are read-only for this account, forever.
 4. Zero secrets in this repository; tokens live only in repo/action secrets.
+
+## Engagement status (2026-12-21)
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 1 | `docs/FORENSIC_AUDIT_PHASE1.md` | DONE — both reference repos audited read-only; live run telemetry captured |
+| 2 | `docs/GITHUB_POLICY_ENVELOPE.md` | DONE — verified limits + Safe Operating Envelope (SOE) |
+| 3 | `docs/BENCHMARKS.md` + `bench/raw/` | DONE — E1 concurrency/queue (cap=20 confirmed live), E2 IP census (36/36 Azure), E3 Gradle 1x/6x real-tree gates, E4a/E4b OpenCode probes (60/60 calls clean) |
+| 4 | `docs/RATES_AND_MODEL_ROUTING.md` | DONE — 429 mechanism + model ring + tiering + token discipline |
+| 5 | `docs/GEN3_ARCHITECTURE.md` | DONE — integration lane, wiring contract gate, merge train, telemetry ledger, failure-mode table |
+| 6 | `drop-in/` + `docs/AGENT1_MIGRATION_GUIDE.md` | DONE — linted/self-tested package + staged rollout plan |
+
+**Headline live findings:** Free-plan 20-job cap confirmed by direct experiment (queue wait 104–125 s at 27 in-flight); runner egress = 36/36 unique Azure IPs (reputation-pool 429 mechanism); warm full production gate = 162 s 1x / mean 185 s at 6x parallel (~4.4x effective); production issue #36 (C49 perf flake) reproduced at 6x (17% flake, 0% at 1x); invalid workflow YAML silently kills dispatch (live twice).
