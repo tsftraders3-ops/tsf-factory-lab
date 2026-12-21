@@ -130,6 +130,11 @@ jobs:
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
 
       - name: Run Gen-3.5 lane worker session (NO credentials in the model env)
+        # Blind-Critic round-5 (P1): NOTHING privileged is exported into the
+        # step that launches the OpenCode session. Engine contract (migration
+        # guide): run_worker.sh MUST additionally scrub its inherited
+        # environment (unset GH_* *_TOKEN) immediately before spawning
+        # opencode — defense in depth for engine code outside this drop-in.
         env:
           ROLE_ID: ${{ env.ROLE_ID || 'audio' }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
@@ -139,12 +144,11 @@ jobs:
           FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
           BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
           MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
-          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
           JITTER_MAX_SECONDS: '300'
           SOE_MAX_INFLIGHT: '16'
         run: |
           bash .github/scripts/workflow_lint.sh
-          bash .github/scripts/run_worker.sh
+          env -u GH_TOKEN -u CHAIN_DISPATCH_TOKEN -u GITHUB_TOKEN bash .github/scripts/run_worker.sh
 
       - name: Post-session privileged engine step (publish/dispatch/telemetry)
         # Blind-Critic round-4: GH_TOKEN enters the environment ONLY in this

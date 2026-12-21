@@ -71,18 +71,38 @@ for name, job in jobs.items():
     if steps is not None and not isinstance(steps, list):
         print(f"LINT-FAIL {path}: job '{name}' steps must be a list")
         sys.exit(1)
-# cron sanity: 5 or 6 fields, minute/hour numeric-ish
+# cron validation (Blind-Critic round-5): GitHub schedules are FIVE fields
+# with range checks; * / , - and numeric values only.
 schedules = []
 if isinstance(triggers, dict) and isinstance(triggers.get("schedule"), list):
     schedules = [s.get("cron", "") for s in triggers["schedule"] if isinstance(s, dict)]
+RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
 for cron in schedules:
     fields = cron.split()
-    if len(fields) not in (5, 6):
-        print(f"LINT-FAIL {path}: cron '{cron}' has {len(fields)} fields (need 5-6)")
+    if len(fields) != 5:
+        print(f"LINT-FAIL {path}: cron '{cron}' has {len(fields)} fields (GitHub needs exactly 5)")
         sys.exit(1)
-    if not re.match(r"^[0-9*/,-]+$", fields[0]) or not re.match(r"^[0-9*/,-]+$", fields[1]):
-        print(f"LINT-FAIL {path}: cron '{cron}' minute/hour fields malformed")
+    for idx, (lo, hi) in enumerate(RANGES):
+        for part in fields[idx].split(","):
+            for num in re.findall(r"^\d+|^\d+-\d+", part):
+                a = num.split("-")
+                v1 = int(a[0]); v2 = int(a[-1])
+                if not (lo <= v1 <= hi) or not (lo <= v2 <= hi) or v1 > v2:
+                    print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} out of range ({lo}-{hi}): '{part}'")
+                    sys.exit(1)
+            if not re.match(r"^[\d*/,-]+$", part):
+                print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} malformed: '{part}'")
+                sys.exit(1)
+# runs-on must be non-empty; every step must have run or uses
+for name, job in jobs.items():
+    runs_on = job.get("runs-on")
+    if "uses" not in job and (not runs_on or not isinstance(runs_on, (str, list)) or (isinstance(runs_on, list) and not runs_on)):
+        print(f"LINT-FAIL {path}: job '{name}' has empty/invalid runs-on")
         sys.exit(1)
+    for st in job.get("steps", []) or []:
+        if not isinstance(st, dict) or not (st.get("run") or st.get("uses")):
+            print(f"LINT-FAIL {path}: job '{name}' has a step without run/uses")
+            sys.exit(1)
 print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")
 PY
 done

@@ -25,6 +25,14 @@ Ownership: settings parsing handles single-quoted and multi-arg `include()`
 DSL; a missing/unreadable settings file is a violation (fail-closed), and a
 settings file with zero parsed includes is a config error (fail-closed).
 
+Known textual-analysis floor (documented, deliberate): a construction inside
+an unreachable branch (if (false) { Symbol(...) }) or a result stored but
+never connected still satisfies the usage-shape check — full dataflow/AST
+analysis is out of scope for a grep-able CI gate. The compensating controls
+are the androidTest smoke assertions (concrete-class graph identity at
+runtime — SmokeStartupTest) and the QA lane. (Blind-Critic round-5 P1-3
+disposition: documented limitation, not silently ignored.)
+
 Config: .github/factory/wiring-contract.json
 Exit codes: 0 = contract satisfied · 1 = violation · 2 = config/usage error
 
@@ -215,11 +223,21 @@ def scan_identifier_tokens(code: str):
             if any(s in frag_set for s in stems):
                 yield m.start(), tok
             continue
-        # single segment: only if the WHOLE identifier is an exact
-        # capitalized fragment (Fake, DEMO, MOCK) — lowercase ordinary words
-        # are exempt; stem-folding does not apply to single words.
-        if tok[0].isupper() and tok.lower() in frag_set:
-            yield m.start(), tok
+        # single segment (Blind-Critic round-5): flag if the WHOLE identifier
+        # is an exact capitalized fragment (Fake, DEMO, MOCK) OR a
+        # fragment-prefixed compound written without the CamelCase hump
+        # (Fakeplayer, Democatalog) OR a plural/verb form of a fragment
+        # (Fakes, Stubbed -> stem 'stub'). Lowercase ordinary words stay
+        # exempt; the Material3 Scaffold carve-out stays exempt.
+        low = tok.lower()
+        if tok[0].isupper():
+            if low in frag_set or any(c in frag_set for c in _stems(tok)):
+                yield m.start(), tok
+                continue
+            for f in frag_set:
+                if low.startswith(f) and len(low) > len(f):
+                    yield m.start(), tok
+                    break
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> dict:
@@ -242,18 +260,26 @@ def scan_violations(tree_root: str, contract: dict) -> list[dict]:
             continue
         raw = path.read_text(encoding="utf-8", errors="ignore")
         code = strip_comments_and_strings(raw)
-        # Blind-Critic round-2 fix: symbols are scanned against the RAW text
-        # (string-stripped code erases the evidence for string-argument stubs
-        # like TODO("wire later")). Known debt names in shipped files are a
-        # finding wherever they appear — comments/strings included.
+        # Blind-Critic round-5: symbols are scanned against the STRIPPED
+        # code — a migration comment ("DemoCatalog removed") or a diagnostic
+        # string mentioning the symbol is not a violation. String-argument
+        # stubs that MUST be caught in raw text (TODO("wire later")) live in
+        # forbidden_raw_patterns instead.
         for symbol in contract.get("forbidden_symbols", []):
-            if symbol in raw:
-                for lineno, line in enumerate(raw.splitlines(), 1):
+            if symbol in code:
+                for lineno, line in enumerate(code.splitlines(), 1):
                     if symbol in line:
                         violations.append({
                             "file": rel, "line": lineno, "rule": f"FORBIDDEN_SYMBOL:{symbol}",
                             "snippet": line.strip()[:120],
                         })
+        for pattern in contract.get("forbidden_raw_patterns", []):
+            for m3 in re.finditer(pattern, raw):
+                lineno = raw[: m3.start()].count("\n") + 1
+                violations.append({
+                    "file": rel, "line": lineno, "rule": f"FORBIDDEN_RAW_PATTERN:{pattern}",
+                    "snippet": m3.group(0)[:120],
+                })
         for pattern in contract.get("forbidden_patterns", []):
             for m in re.finditer(pattern, code):
                 lineno = code[: m.start()].count("\n") + 1

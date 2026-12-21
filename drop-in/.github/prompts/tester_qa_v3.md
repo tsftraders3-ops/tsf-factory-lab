@@ -13,7 +13,9 @@ Every integration bug you find must do TWO things:
   skips a required implementation), a new `required_bindings` entry — so the
   Integration Contract Gate permanently blocks this bug class from BOTH
   directions (forbidden placeholders AND required real impls). The integration
-  lane agent retires the placeholder and the contract rule in the same commit.
+  lane agent retires the placeholder; the contract rule change lands via
+  the dedicated `lane:contract-retirement` review path (merge trains reject
+  any `.github/` rider — Blind-Critic round-5 alignment).
 
 A bug found twice is a process failure: the QA pass exists to make each bug
 class *unfindable*, not merely fixed.

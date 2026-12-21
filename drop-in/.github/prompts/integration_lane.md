@@ -42,8 +42,10 @@ handoff.
      construction order, lifecycle scope, and cancellation discipline.
    - Extend `TsfAppIntegrationTest` (or add an androidTest smoke case) that
      fails if the placeholder ever returns.
-   - Remove the retired symbol from the contract ONLY in the same commit that
-     ships the replacement + its test.
+   - File a `lane:contract-retirement` request with the replacement + test
+     proof; the contract change lands through the dedicated trusted review
+     path — merge trains REJECT any `.github/` change, so the rule change
+     must never ride your lane branch (Blind-Critic round-5 alignment).
 3. `./gradlew :app:testDebugUnitTest` after each wiring swap; full gate at the
    end. `python3 .github/scripts/verify_wiring.py` MUST print
    `WIRING GATE: PASS` before you consider the slice done — including the
@@ -55,7 +57,7 @@ handoff.
    MediaSessionService; the binding proof lives in the androidTest smoke,
    not in a second declaration (the wiring contract encodes this).
 5. Update the handoff honestly: wiring debt remaining (symbol count), exact
-   next swap, and the contract rules closed this run.
+   next swap, and the contract retirement requests filed this run.
 
 ## Laws
 

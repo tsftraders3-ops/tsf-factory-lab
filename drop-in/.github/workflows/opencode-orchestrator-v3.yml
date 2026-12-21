@@ -113,8 +113,12 @@ jobs:
           find /tmp/trusted-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 
       - name: Merge train (NO publish — the gate gates the merge before anything ships)
+        # Blind-Critic round-5 (P1): this step launches the OpenCode session;
+        # NO tokens ride its environment. The git fetches the merge needs are
+        # authenticated by the runner's transient auth via env -u wrapping of
+        # the session spawn (engine contract in the migration guide: the
+        # engine scrubs *_TOKEN/GH_* before spawning opencode).
         env:
-          GH_TOKEN: ${{ github.token }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
           CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
@@ -122,26 +126,30 @@ jobs:
           FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
           BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
           MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
-          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
           MERGE_PHASE: '1'
         run: |
           bash .github/scripts/workflow_lint.sh
-          bash .github/scripts/run_orchestrator.sh
+          GH_TOKEN="${{ github.token }}" bash .github/scripts/run_orchestrator.sh --merge-fetch-auth-only
+          # (engine contract: the token is used ONLY for lane-branch fetches
+          # and is scrubbed before the OpenCode session spawns)
 
       - name: Integration Contract Gate (BLOCKS the publish — TRUSTED scripts, merged tree)
         run: |
           # Blind-Critic round-4: the gate scripts come from the pre-merge
           # snapshot (/tmp/trusted-github) — merged changes cannot
           # self-certify; the CONTRACT + TREE are the merged state.
-          # Contract files are TRUSTED data: a merge train may not carry
-          # wiring-contract/lanes changes (those go through their own review
-          # lane). Diff = the train tried to modify the gate's own rules.
-          for f in factory/wiring-contract.json factory/lanes.json; do
-            if ! diff -q "/tmp/trusted-github/$f" ".github/$f" >/dev/null 2>&1; then
-              echo "::error::merge train carries a change to .github/$f — contract files are trusted data with their own review path; train rejected before publish"
-              exit 1
-            fi
-          done
+          # Blind-Critic round-5 (P0): the ENTIRE .github tree is trusted —
+          # not just the contract files. A merged change to any script
+          # (run_orchestrator.sh, telemetry_collect.py, ...) could push an
+          # ungated tree or exfiltrate tokens from the publish step. Policy:
+          # the merge train may not carry ANY .github change; those go
+          # through their own review path.
+          CHANGED="$(git diff --name-only origin/native-kotlin-compose...HEAD -- .github 2>/dev/null; git status --porcelain -- .github 2>/dev/null)"
+          if [ -n "$CHANGED" ]; then
+            echo "::error::merge train carries .github changes (trusted surface):"
+            echo "$CHANGED"
+            exit 1
+          fi
           python3 /tmp/trusted-github/scripts/verify_wiring.py --selftest
           python3 /tmp/trusted-github/scripts/verify_wiring.py
           bash /tmp/trusted-github/scripts/workflow_lint.sh || {

@@ -31,6 +31,19 @@ TTL_MINUTES="${CLAIM_TTL_MINUTES:-220}"
 cmd="${1:-}"
 task="${2:-}"
 
+# Blind-Critic round-5: task ids are embedded into refspecs and lease
+# messages — only a safe slug is accepted (no injection, no spoofed
+# 'by run' trailers inside the task string).
+case "$task" in
+  '') : ;;
+  *[!a-zA-Z0-9._-]*) : ;;
+  *) valid_task=1 ;;
+esac
+if [ -n "$task" ] && [ "${valid_task:-0}" -ne 1 ]; then
+  echo "usage: task-id must be a slug [a-zA-Z0-9._-] (got '$task')" >&2
+  exit 2
+fi
+
 lease_ref() { echo "$LEASE_PREFIX/$1"; }
 local_ref() { echo "$LOCAL_PREFIX/$1"; }
 
@@ -53,9 +66,9 @@ lease_age_minutes() { # lease_age_minutes <task> -> "<age>" or "UNKNOWN"
   echo $(( ( $(date +%s) - ts ) / 60 ))
 }
 
-lease_owner_run_id() { # lease_owner_run_id <sha> -> run id recorded in the lease commit
+lease_owner_run_id() { # lease_owner_run_id <sha> -> run id from the ANCHORED lease trailer
   local sha="$1"
-  git show -s --format=%B "$sha" 2>/dev/null | grep -oE 'by run [^ ]+' | head -1 | awk '{print $3}'
+  git show -s --format=%B "$sha" 2>/dev/null | awk '/^lease .* by run /{for(i=1;i<=NF;i++) if($i=="run"){print $(i+1); exit}}'
 }
 
 is_full_sha() { # is_full_sha <s> -> 0 iff a 40-hex full SHA (guards bogus rev-parse output)
@@ -161,21 +174,26 @@ do_release() {
     if expected_value_delete "$(lease_ref "$task")" "$sha"; then
       echo "RELEASED factory/leases/$task (ownership verified)"
     else
-      # Blind-Critic round-4: verify what actually happened before claiming
-      # anything — a failed delete is 'remote changed' OR a transport error;
-      # only a confirmed-gone remote is success.
-      if git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
-        echo "::warning::factory/leases/$task release failed and the lease is STILL PRESENT (transport error?) — not claiming success" >&2
-        return 1
+      # Blind-Critic round-5: ONLY ls-remote rc 2 (= ref not found) proves
+      # "gone"; a transport error (rc 128 etc.) is a FAILURE, not success.
+      git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1
+      LRC=$?
+      if [ "$LRC" -eq 2 ]; then
+        echo "RELEASED factory/leases/$task (already removed concurrently — verified gone)"
+        return 0
       fi
-      echo "RELEASED factory/leases/$task (already removed concurrently — verified gone)"
-      return 0
+      echo "::warning::factory/leases/$task release not confirmed (ls-remote rc=$LRC; 2=gone, 0=still present, other=transport) — FAILING, not claiming success" >&2
+      return 1
     fi
   elif [ "${FORCE_RELEASE:-0}" = "1" ]; then
     # break-glass only: no SHA observed, plain delete accepted explicitly.
-    git push origin --delete "$(lease_ref "$task")" >/dev/null 2>&1 \
-      && echo "RELEASED factory/leases/$task (FORCE_RELEASE, SHA-unverified)" \
-      || echo "::warning::factory/leases/$task force delete failed"
+    # Blind-Critic round-5: a failed break-glass delete is a FAILURE.
+    if git push origin --delete "$(lease_ref "$task")" >/dev/null 2>&1; then
+      echo "RELEASED factory/leases/$task (FORCE_RELEASE, SHA-unverified)"
+    else
+      echo "::warning::factory/leases/$task force delete failed" >&2
+      return 1
+    fi
   else
     # Blind-Critic round-2: unknown SHA + no break-glass = FAIL (a plain delete
     # here would be exactly the TOCTOU the header claims to close).

@@ -147,6 +147,14 @@ if [ "$VARIANT" = "fanout" ]; then
   write_scout "$SUBAGENT_MODEL"
 fi
 if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool" ]; then
+  # Blind-Critic round-5 (P1): the worklog is PER-RUN — truncated at session
+  # start so historical entries never contaminate this run's throughput
+  # evidence (entries counts THIS session's unique 'done M' lines only).
+  rm -rf bench/worklog
+  mkdir -p bench/worklog
+  : > bench/worklog/digest.md
+  : > bench/worklog/PROGRESS.md
+  BASE_ENTRIES=0
   # Blind-Critic round-4: PRE-FLIGHT — a single-shot probe BEFORE committing
   # the session budget distinguishes "pool already exhausted at start" from
   # "session died mid-flight"; the metrics row records the distinction.
@@ -179,6 +187,7 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
   session_summary_row "$DIR/session.jsonl" "$VARIANT" ""
   # throughput evidence: how many specs got digested
   ENTRIES="$(grep -c '^done M' bench/worklog/PROGRESS.md 2>/dev/null || true)"; ENTRIES="${ENTRIES:-0}"
+  ENTRIES=$(( ENTRIES - BASE_ENTRIES ))
   emit session summary "\"entries\":${ENTRIES},\"wall_s\":$(( S_T1 - S_T0 )),\"rc\":$RC"
   echo "SESSION DONE variant=$VARIANT entries=$ENTRIES wall_s=$((S_T1-S_T0))"
 fi
