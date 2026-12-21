@@ -117,11 +117,15 @@ jobs:
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
           unset AUTH
-          # Round-20 (P2): a claim rc of 2 = CONFIG/TRANSPORT failure —
-          # the slot step FAILS loudly (never misread as saturation); rc 1
-          # = the slot is genuinely held -> try the other / defer honestly.
+          # Round-21 (P2): each claim's rc is captured IN-LOOP — rc 1 = the
+          # slot is genuinely held (try the other / defer honestly); rc >= 2
+          # = config/transport/nonce failure -> the step FAILS loudly (a
+          # revoked token or broken nonce source never masquerades as
+          # saturation; the old post-loop probe could not distinguish).
           for slot in model-session-A model-session-B; do
-            if bash .github/scripts/claim_task.sh claim "$slot"; then
+            out_claim="$(bash .github/scripts/claim_task.sh claim "$slot" 2>&1)"; rc_claim=$?
+            printf '%s\n' "$out_claim"
+            if [ "$rc_claim" -eq 0 ]; then
               # Round-18 (P0): set the SHELL variable too — GITHUB_ENV only
               # feeds LATER steps, so the saturation test below previously
               # read an always-empty shell var and OVERWROTE claimed=1 with
@@ -133,18 +137,11 @@ jobs:
               echo "MODEL_SESSION_SLOT=$slot" >> "$GITHUB_ENV"
               break
             fi
-          done
-          if [ -z "${MODEL_SESSION_SLOT:-}" ]; then
-            # no slot claimed — saturation OR a failed claim; distinguish
-            # by probing the remote directly (rc 2 = config/transport).
-            if ! git ls-remote origin "refs/factory/leases/nosuchref-probe" >/dev/null 2>&1; then
-              PRC=$?
-              if [ "$PRC" -ne 2 ]; then
-                echo "::error::model-session slot claim FAILED on config/transport (ls-remote rc=$PRC) — failing loudly, NOT a deferral"
-                exit 2
-              fi
+            if [ "$rc_claim" -ge 2 ]; then
+              echo "::error::model-session slot claim FAILED (rc=$rc_claim — config/transport/nonce) — failing loudly, NOT a deferral"
+              exit 2
             fi
-          fi
+          done
           if [ "${MODEL_SESSION_SLOT:-}" = "" ]; then
             echo "claimed=0" >> "$GITHUB_OUTPUT"
             echo "::notice::model-session slots saturated (2/2 in flight) — deferring this cycle honestly to the next cron window"
@@ -208,7 +205,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -218,7 +215,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
@@ -227,7 +224,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
@@ -236,7 +233,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         run: |
           # Round-11 (P3): pipefail — a failed curl piped into bash fed it
           # EMPTY input, bash exited 0, and the step went green with no CLI
@@ -269,7 +266,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         run: |
           bash -c 'source .github/scripts/factory_common_v3_additions.sh && write_scout_agent'
 
@@ -277,7 +274,7 @@ jobs:
         # Round-20 (P3): setup runs only when a model-session slot was
         # claimed — a saturated deferral previously burned several
         # runner-minutes downloading toolchains for nothing.
-        if: ${ steps.slot.outputs.claimed == '1' }
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         run: |
           bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_t1t2_model "${OPENCODE_MODEL_INPUT:?}"' || {
             echo '::error::dispatched model is off the T1/T2 primary allowlist (deepseek-v4.1-flash-free#max | muse-ember-1.1-free only) — refusing to run a session on a weaker model (rework debt)'; exit 2; }
@@ -601,7 +598,16 @@ jobs:
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
           unset AUTH
-          bash .github/scripts/claim_task.sh release "${SESSION_SLOT}"
+          # Round-21 (P2): tolerant like the orchestrator's — a swept-and-
+          # reclaimed slot (TTL expiry mid-run) REFUSES under bash -e and
+          # previously failed an otherwise-green publish; owned-by-another /
+          # already-gone are tolerated, transport fails loudly.
+          out_rel="$(bash .github/scripts/claim_task.sh release "${SESSION_SLOT}" 2>&1)" || true
+          printf '%s\n' "$out_rel"
+          if printf '%s' "$out_rel" | grep -qE 'transport failure|fetch failed|CLAIM_TRANSPORT'; then
+            echo "::error::slot release hit a TRANSPORT failure — surfaced"
+            exit 1
+          fi
 
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()

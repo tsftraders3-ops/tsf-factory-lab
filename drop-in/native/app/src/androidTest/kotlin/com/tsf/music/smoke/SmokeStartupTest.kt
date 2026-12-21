@@ -126,10 +126,19 @@ class SmokeStartupTest {
                         // no-op DemoPlayerProvider) fail too — the smoke is
                         // the compensating control for the classifier's
                         // textual floor.
+                        // Round-21 (P2): anonymous/synthetic/lambda classes
+                        // and NoOp/Empty/Null/Dummy/Placeholder-NAMED concrete
+                        // stubs also fail — a no-op provider passed every
+                        // concrete-class check otherwise.
                         if (vc.isInterface || java.lang.reflect.Modifier.isAbstract(vc.modifiers)
+                            || vc.isAnonymousClass || vc.isSynthetic
+                            || nm.contains("$") || nm.startsWith("kotlin.jvm.functions")
+                            || nm.contains("Lambda") || nm.contains("$Lambda")
                             || nm.contains("Stub") || nm.contains("Fake")
                             || nm.contains("Demo") || nm.contains("Scaffold")
-                            || nm.contains("Mock")) {
+                            || nm.contains("Mock") || nm.contains("NoOp")
+                            || nm.contains("Empty") || nm.contains("Null")
+                            || nm.contains("Dummy") || nm.contains("Placeholder")) {
                             hollow.add("${f.name} (${nm} is not a concrete production provider class)")
                         }
                     }

@@ -187,7 +187,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
+          # Round-21 (P3): transport failures no longer read as 'no
+          # release' (the green skip left strays unverified) — the listing
+          # is rc-checked; a missing release is distinguished from an API
+          # failure.
+          REL_LIST="$(gh release list --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null)" || {
+            echo "::error::release listing failed (gh transport) — canonicalization unverified"; exit 1; }
+          if printf '%s\n' "$REL_LIST" | grep -qx 'nightly-kotlin-debug'; then
             # Round-16 (P3): the asset list was word-split and glob-expanded
             # ($(gh ...) in a for loop) — a name with spaces/glob chars was
             # split or matched against the worktree and the WRONG (or no)

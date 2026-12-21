@@ -301,6 +301,18 @@ for cron in schedules:
         print(f"LINT-FAIL {path}: cron '{cron}' has ZERO matching dates in a 4-year cycle — a silent dead trigger")
         sys.exit(1)
 
+# Round-21 (P0): single-brace `if: ${ ... }` expressions (a typo class that
+# is either a registration parse error or a literal truthy string — dead
+# gating) are rejected BEFORE GitHub ever sees them.
+for name, job in jobs.items():
+    for st in job.get("steps", []) or []:
+        if not isinstance(st, dict):
+            continue
+        cond = st.get("if")
+        if isinstance(cond, str) and re.search(r"\$\{(?!\{)", cond):
+            print(f"LINT-FAIL {path}: job '{name}' step '{st.get('name','?')}' has a single-brace if expression: {cond!r} — must be a double-brace expression or a bare expression")
+            sys.exit(1)
+
 print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")
 PY
 done
@@ -316,6 +328,12 @@ REQUIRED="${REQUIRED_WORKFLOWS:-.github/workflows/opencode-worker-v3.yml .github
 # silently disabled the required-workflow gate entirely.
 if [ -z "$REQUIRED" ]; then
   echo "LINT-FAIL: REQUIRED_WORKFLOWS resolved to an empty list — the required-workflow gate is disabled; refusing to pass"
+  exit 1
+fi
+# Round-21 (P3): whitespace-only values (" ") previously passed the -z
+# check and iterated zero times — green with the gate silently disabled.
+if ! printf '%s' "$REQUIRED" | grep -q '[^[:space:]]'; then
+  echo "LINT-FAIL: REQUIRED_WORKFLOWS is whitespace-only — the required-workflow gate is disabled; refusing to pass"
   exit 1
 fi
 for wf in $REQUIRED; do

@@ -60,3 +60,10 @@ If the `scout` sub-agent itself hits `provider.free-limit`, switch to the
 `scout-fallback` sub-agent (`.opencode/agent/scout-fallback.md`,
 `hy4-flash-free`) and keep delegating. If both scouts are dead, continue
 solo and note it.
+
+
+## Scout concurrency cap (round-21)
+Keep AT MOST ONE scout sub-agent in flight at a time. Scout sessions draw the
+same shared per-IP free quota as the primaries — parallel scout spawns burst
+past the ≤2-session envelope and starve the failover pool the scouts share.
+Spawn the next scout only after the previous one returned.

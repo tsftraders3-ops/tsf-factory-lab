@@ -32,7 +32,7 @@ def harvest_tokens(obj):
                 sub = cur.get(key)
                 if isinstance(sub, dict):
                     for k, v in sub.items():
-                        if k in TOKEN_KEYS and isinstance(v, (int, float)):
+                        if k in TOKEN_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool):
                             found[k] = found.get(k, 0) + int(v)
                     cache = sub.get("cache")
                     if isinstance(cache, dict):
@@ -49,8 +49,43 @@ def harvest_tokens(obj):
     return found
 
 
+def _find_free_limit(obj) -> bool:
+    """Round-21 (P3): recursive free-limit search over the error subtree."""
+    if isinstance(obj, dict):
+        t = str(obj.get("type", ""))
+        s = obj.get("status")
+        if "free-limit" in t.lower() or s == 429:
+            return True
+        return any(_find_free_limit(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_find_free_limit(v) for v in obj)
+    if isinstance(obj, str):
+        return "free-limit" in obj.lower() or "FreeUsageLimit" in obj
+    return False
+
+
+def _find_retry_after(obj):
+    if isinstance(obj, dict):
+        for k in ("retryAfterMs", "retry_after_ms", "retry-after-ms"):
+            v = obj.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return v
+        for v in obj.values():
+            r = _find_retry_after(v)
+            if r is not None:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find_retry_after(v)
+            if r is not None:
+                return r
+    return None
+
+
 def parse(path: str) -> dict:
     events = []
+    deep_free_limit = False
+    deep_retry_after = None
     raw = Path(path).read_text(encoding="utf-8", errors="ignore")
     for line in raw.splitlines():
         line = line.strip()
@@ -99,6 +134,16 @@ def parse(path: str) -> dict:
                     "status": err.get("status"),
                     "retryAfterMs": err.get("retryAfterMs"),
                 })
+            # Round-21 (P3): free-limit detection searches the WHOLE error
+            # subtree — only a dict error with top-level type/status matched
+            # before, so nested error.data.status, string errors, or renamed
+            # fields read as free_limited=false and a post-error clean exit
+            # was misread as 'pool alive' (accumulated into the return dict).
+            if _find_free_limit(ev.get("error")):
+                deep_free_limit = True
+                deep_retry = _find_retry_after(ev.get("error"))
+                if deep_retry is not None:
+                    deep_retry_after = deep_retry
         tok = harvest_tokens(ev)
         if tok:
             if not saw_error:
@@ -124,10 +169,10 @@ def parse(path: str) -> dict:
         "free_limited": any(
             e.get("type") == "provider.free-limit" or e.get("status") == 429
             for e in errors
-        ),
+        ) or deep_free_limit,
         "retry_after_ms": next(
             (e["retryAfterMs"] for e in errors if e.get("retryAfterMs")), None
-        ),
+        ) if not deep_retry_after else deep_retry_after,
         "assistant_chars": len(text_blob),
         "assistant_text_tail": text_blob[-200:],
     }

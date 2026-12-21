@@ -86,7 +86,16 @@ age_of_sha() { # age_of_sha <sha> -> "<age>" or "UNKNOWN" (single-read: age is
   local sha="$1" ts
   ts="$(git show -s --format=%ct "$sha" 2>/dev/null)" || { echo UNKNOWN; return 1; }
   [ -n "$ts" ] || { echo UNKNOWN; return 1; }
-  echo $(( ( $(date +%s) - ts ) / 60 ))
+  local age
+  age=$(( ( $(date +%s) - ts ) / 60 ))
+  # Round-21 (P3): a FUTURE-dated lease (clock skew / tampered committer
+  # date) is unreadable, not eternally young — fail closed like every other
+  # unreadable age (one far-future lease was effectively immortal).
+  if [ "$age" -lt -"$TTL_MINUTES" ]; then
+    echo UNKNOWN
+    return 1
+  fi
+  echo "$age"
 }
 
 lease_owner_run_id() { # lease_owner_run_id <sha> -> run id from the ANCHORED lease trailer

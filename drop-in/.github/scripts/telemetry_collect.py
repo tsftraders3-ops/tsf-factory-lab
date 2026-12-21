@@ -75,11 +75,17 @@ def enrich(row: dict) -> dict:
     # ANY other field (queue_wait_s, run_id, …) raised ValueError inside
     # append()'s allow_nan=False mid-fold, and the poison sidecar is
     # rediscovered every cycle in the last-10-run window (weeks of red).
+    # Round-21 (P1): FLAG fields carry meaning as JSON booleans —
+    # rate_limited/conflicts feed report()'s regression alarms; they are
+    # COERCED to 1.0/0.0, never popped (the round-20 blanket pop emptied
+    # the alarm denominators and both fractions read 0% forever).
     for key in list(row.keys()):
         v = row[key]
         if isinstance(v, bool):
-            # round-20 (P2): bools coerce to 1.0/0.0 and fabricate
-            # measurements (token_total:true -> giant per-100k).
+            if key in ("rate_limited", "conflicts"):
+                row[key] = 1.0 if v else 0.0   # flag semantics preserved
+                continue
+            # measurement keys: bools fabricate numbers -> missing
             row.pop(key)
             continue
         if isinstance(v, (int, float)):
@@ -444,7 +450,19 @@ def main(argv: list[str]) -> int:
             return 1
         return 0
     if mode == "report":
-        days = int(argv[argv.index("--days") + 1]) if "--days" in argv else 7
+        days = 7
+        if "--days" in argv:
+            raw = argv[argv.index("--days") + 1] if argv.index("--days") + 1 < len(argv) else ""
+            # Round-21 (P3): --days -5 silently reported 'no rows' (the
+            # cutoff landed in the future); garbage dumped a traceback.
+            try:
+                days = int(raw)
+            except ValueError:
+                print(f"report: --days must be a positive integer (got {raw!r})", file=sys.stderr)
+                return 2
+            if days < 1:
+                print(f"report: --days must be >= 1 (got {days})", file=sys.stderr)
+                return 2
         return report(days)
     if mode == "selftest":
         return run_selftest()

@@ -44,6 +44,8 @@ just reading code.
 
 | 20 | 50848121972 | **P0=0 P1=2 P2=8 P3=5** | P1s: fold()/append() crashed mid-fold on NaN in ANY field (allow_nan=False + only-3-fields sanitized — the poison sidecar rediscovered every cycle = weeks of red); same-uid patched code reads the step shell's /proc/environ (ACTIONS_RUNTIME_TOKEN survives env -i). P2s: GIT_AUTHOR_DATE-inherited lease timestamps (instant sweep); every claim transport failure collapsed to CLAIM_LOST (a revoked token masquerades as deferral); `===` tokenization split into `==`+`=` (identity comparisons satisfied bindings); `on:`/`"on"` duplicate keys passed lint; dow 7 rejected as dead; bools/negative token_total fabricate metrics; rc-124 main sessions discarded their entries evidence; curl|bash unpinned. P3s: scaffoldState compounds; qualified `com.tsf…` constructions/calls rejected; prune always-logged stale; setup steps ungated; slot-release exit 0 masked transport |
 
+| 21 | 50851559916 | **P0=2 P1=1 P2=7 P3=6** | REGRESSIONS from my round-20 edits: 12 `if: ${ ... }` single-brace expressions (my setup-gating typo — parse error or literal-truthy dead gating); the merge output name case (`merge_base_sha` defined, `MERGE_BASE_SHA` read — dead-but-green merge train, latent since round-12). P1: the round-20 bool-pop deleted rate_limited/conflicts FLAGS — both regression alarms read 0% forever. P2s: run-on segments inside compounds evade; generic extension declarations + 2-segment receivers satisfy call bindings; push failures still collapse to CLAIM_LOST; slot loops discard the claim rc; TTL 220 < the 260-min worst case; NoOp/anonymous providers pass the smoke; scouts bypass the ≤2 envelope. P3s: whitespace-only REQUIRED; unbounded TTL arithmetic + immortal future-dated leases; release-listing transport; --days validation; duplicate pool-probe rows; single-shape free-limit parsing |
+
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
 round-9 run finished, citing a run id that does not exist. The corrected
@@ -437,6 +439,51 @@ duplicate-`on` fixture and the dow-7 fixture verified; real-tree
 calibration identical before/after (38 genuine DemoCatalog debt, 0
 bindings/manifest/ownership problems); the live lease CAS drill re-run
 green.
+
+### Round-21 fix chain (both P0s + the P1 + P2/P3 batch)
+
+66. **Single-brace `if:` typo (P0-R21 — my own round-20 regression)** → all
+    twelve `${ steps.slot.outputs.claimed == '1' }` expressions corrected to
+    `${{ … }}`; the lint gained an `if: ${`-not-followed-by-`{` rejection so
+    the class is mechanically unshippable.
+67. **Merge output name case (P0-R21)** → the output is defined as
+    `MERGE_BASE_SHA`, case-matching every reader — the gate/publish jobs
+    were silently skipped every cycle while the workflow concluded green
+    (latent since round-12: the lab never exercises the orchestrator).
+68. **Flag semantics (P1-R21)** → rate_limited/conflicts booleans are
+    COERCED to 1.0/0.0 in enrich() (never popped) — the round-20 blanket
+    bool-pop emptied the alarm denominators and both fractions read 0%
+    forever; measurement keys still pop bools.
+69. **Claim re-probe + slot rc + TTL (P2-R21)** → a failed CAS push
+    re-probes the ref: PRESENT = genuine lost race (rc 1); ABSENT/transport
+    = a LOUD rc-2 CLAIM_TRANSPORT. Slot loops capture each claim's rc
+    IN-LOOP: rc >= 2 fails the step loudly, rc 1 tries the next slot. TTL
+    default 220 → 300 (the 260-min worst-case chain expired live leases
+    mid-run); the worker publish slot-release is tolerant; TTL is bounded
+    (<= 10080) and FUTURE-dated leases read as UNKNOWN (fail-closed).
+70. **Scanner/call-mode hardening (P2-R21)** → compound identifiers run
+    per-segment edge/interior run-on tests (playerfakeInstance,
+    getMyfakeplayerInstance flagged); call-mode declarations are detected
+    by scanning to the statement boundary (fun <T> Sym.install() {}
+    rejected); a dotted chain qualifies only with >= 3 lowercase segments
+    (a.b.Sym.install() member calls rejected).
+71. **Smoke + prompts (P2-R21)** → the hollow-graph walk rejects
+    anonymous/synthetic/lambda classes and NoOp/Empty/Null/Dummy/Placeholder
+    names; all three lane prompts state the ONE-scout-in-flight cap.
+72. **P3 batch** → REQUIRED_WORKFLOWS whitespace-only fails; the hygiene
+    release listing is rc-checked; report --days is validated (negative/
+    garbage = usage error 2); pool probes fold survived-cap into the
+    generic row (no duplicate evidence rows); e4c_parse searches the WHOLE
+    error subtree recursively for free-limit/429 and excludes bools from
+    token harvesting.
+
+**Live verification of the round-21 batch (all before the round-22
+submission):** verify_wiring selftests 52/52; telemetry 16/16; claim
+selftest + bounded-TTL/future-age guards; workflow_lint green on all three
+drop-in workflows (+ whitespace-REQUIRED and duplicate-on fixtures
+verified); real-tree calibration identical before/after (38 genuine
+DemoCatalog debt, 0 bindings/manifest/ownership problems); the live lease
+CAS drill re-run green.
 
 27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
     inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the

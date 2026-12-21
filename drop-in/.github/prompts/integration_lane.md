@@ -76,3 +76,10 @@ solo and note it.
   do not celebrate it.
 - A green wiring gate with a missing required binding is ALSO a false green:
   positive checks fail closed.
+
+
+## Scout concurrency cap (round-21)
+Keep AT MOST ONE scout sub-agent in flight at a time. Scout sessions draw the
+same shared per-IP free quota as the primaries — parallel scout spawns burst
+past the ≤2-session envelope and starve the failover pool the scouts share.
+Spawn the next scout only after the previous one returned.

@@ -339,6 +339,23 @@ def scan_identifier_tokens(code: str):
             if any(s in frag_set for s in stems):
                 yield m.start(), tok
                 continue
+            # Round-21 (P2): per-segment edge/interior run-on tests —
+            # `playerfakeInstance` / `getMyfakeplayerInstance` evaded the
+            # exact-stem match while their CamelCase forms were flagged
+            # (the exact run-on evasion rounds 11/17 claimed to close).
+            for s in segments:
+                slow = s.lower()
+                if set(_stems(slow)) & ORDINARY_STEMS:
+                    continue
+                for f in frag_set:
+                    if (slow.startswith(f) and len(slow) > len(f) + 2) \
+                            or (slow.endswith(f) and len(slow) > len(f) + 2) \
+                            or (len(slow) >= 2 * len(f) + 3 and f in slow):
+                        yield m.start(), tok
+                        break
+                else:
+                    continue
+                break
             # round-11 (P2): per-segment fragment-PREFIX test — a compound
             # segment like Fakeplayer/demoCount/fakeplayer starts with a
             # fragment and continues with a plausible compound remainder.
@@ -574,17 +591,28 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             # dot/word lookbehind; a dot preceded by a lowercase dotted
             # PACKAGE CHAIN is a qualified name, not a member call.
             for m3 in re.finditer(rf"\b{sym}\s*\??\s*\.\w+\s*[\(\{{]", code_no_imports):
-                prefix = code_no_imports[max(0, m3.start() - 40): m3.start()].rstrip()
+                prefix = code_no_imports[max(0, m3.start() - 200): m3.start()].rstrip()
                 if not prefix:
                     continue
+                # Round-21 (P2): declarations are detected by scanning to the
+                # STATEMENT BOUNDARY (the last ;/{/}) — `fun <T> Sym.install()
+                # {}` with a type parameter previously satisfied the call
+                # binding (the 12-char fun window missed it).
+                stmt = re.sub(r"^[^;{}]*$", "", prefix[-60:]) if re.search(r"[;{}]", prefix) else ""
+                boundary = max(prefix.rfind(";"), prefix.rfind("{"), prefix.rfind("}"))
+                since = prefix[boundary + 1:] if boundary >= 0 else prefix
+                if re.search(r"\bfun\b", since):
+                    continue   # declaration, not an invocation
                 # Round-15 (P2): the PREVIOUS SIGNIFICANT CHARACTER decides —
                 # a dot (member call, even across lines/stripped comments)
-                # or a word char (declaration) rejects.
-                if prefix[-1] == "." and re.search(r"[a-z]\w*\.[a-z]\w*(?:\.[a-z]\w*)*\.$", prefix):
+                # or a word char rejects.
+                # Round-21 (P2): a dotted chain qualifies only with >= 3
+                # lowercase segments (com.tsf.music.) — the round-20 two-
+                # segment rule let `a.b.Sym.install()` member calls pass.
+                if prefix[-1] == "." and re.search(r"[a-z]\w*\.[a-z]\w*\.[a-z]\w*(?:\.[a-z]\w*)*\.$", prefix):
                     used = True   # qualified package chain (com.tsf.music.Sym.install())
                     break
-                if prefix[-1] == "." or prefix[-1].isalnum() or prefix[-1] == "_" \
-                        or re.search(r"\bfun\s*$", prefix[-12:]):
+                if prefix[-1] == "." or prefix[-1].isalnum() or prefix[-1] == "_":
                     continue  # member call / declaration, not an invocation
                 used = True
                 break
