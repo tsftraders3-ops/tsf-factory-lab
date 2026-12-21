@@ -235,6 +235,60 @@ for name, job in jobs.items():
         if r is not None and u is not None:
             print(f"LINT-FAIL {path}: job '{name}' step carries BOTH run and uses — GitHub invalidates the workflow")
             sys.exit(1)
+# Round-19 (P2): dead-cron detection — never-firing schedules such as
+# '0 0 30 2 *' (Feb 30) or '0 0 31 4 *' (Apr 31) previously linted green
+# (per-field range checks only), the exact silent-dead-trigger class this
+# gate exists to kill. Vixie OR-semantics: when BOTH day-of-month and
+# day-of-week are restricted, either may match; a cron with ZERO matching
+# dates over a 4-year leap cycle is rejected.
+def _cron_matches_any(cron):
+    fields = cron.split()
+    if len(fields) != 5:
+        return True
+    mi, ho, dom, mon, dow = fields
+
+    def _expands(part, lo, hi):
+        out = set()
+        for seg in part.split(","):
+            base, _, step_s = seg.partition("/")
+            step = max(int(step_s), 1) if step_s else 1
+            if base == "*":
+                cur, end = lo, hi
+            else:
+                b, _, e = base.partition("-")
+                cur = int(b)
+                end = int(e) if e else cur
+            while cur <= end:
+                if lo <= cur <= hi:
+                    out.add(cur)
+                cur += step
+        return out
+
+    mins = _expands(mi, 0, 59)
+    hours = _expands(ho, 0, 23)
+    doms = _expands(dom, 1, 31)
+    mons = _expands(mon, 1, 12)
+    dows = _expands(dow, 0, 7)
+    dom_star = dom == "*"
+    dow_star = dow == "*"
+    import datetime as _dt
+    day0 = _dt.date(2024, 1, 1)
+    for i in range(1461):  # 4 years incl. one leap day
+        d = day0 + _dt.timedelta(days=i)
+        dom_ok = (d.day in doms) if not dom_star else True
+        # GitHub dow: 0=Sunday. Python weekday(): 0=Monday -> Sunday=6.
+        py_dow = (d.weekday() + 1) % 7
+        dow_ok = (py_dow in dows) if not dow_star else True
+        day_ok = (dom_ok or dow_ok) if (not dom_star and not dow_star) else (dom_ok and dow_ok)
+        if d.month in mons and day_ok:
+            return True
+    return False
+
+for cron in schedules:
+    if not _cron_matches_any(cron):
+        print(f"LINT-FAIL {path}: cron '{cron}' has ZERO matching dates in a 4-year cycle — a silent dead trigger")
+        sys.exit(1)
+
 print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")
 PY
 done

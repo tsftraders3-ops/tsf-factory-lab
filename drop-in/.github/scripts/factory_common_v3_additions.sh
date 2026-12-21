@@ -165,6 +165,13 @@ jitter_sleep() {
   # zero previously killed the calling shell), never an error.
   local max="${1:-300}"
   case "$max" in ''|*[!0-9]*|0|0*) echo "JITTER disabled (invalid max '$max')" >&2; echo 0; return 0;; esac
+  # Round-19 (P3): an unbounded decimal (99999999999999999999) overflow-
+  # wraps in bash arithmetic and sleeps ~15567s (or wraps negative);
+  # values above 3600s are rejected outright.
+  if [ "${#max}" -gt 4 ] || [ "$max" -gt 3600 ]; then
+    echo "::error::jitter_sleep: max '$max' exceeds the 3600s bound — refusing (bash arithmetic overflow wraps)" >&2
+    return 2
+  fi
   # canonical decimal only (Blind-Critic round-3: leading zeros made bash
   # parse octal — 08/09 errored, 060 silently meant 48); base-10 arithmetic.
   local slept=$(( (RANDOM % 10#$max) + 1 ))

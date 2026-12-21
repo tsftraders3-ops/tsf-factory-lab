@@ -1,6 +1,6 @@
-CLAIMED factory/leases/selftest-lease-cas-13557-t1 (run local nonce ee2e2118-ccf8-4895-8000-02055bd7c4e1)
-REFUSED factory/leases/selftest-lease-cas-13557-t1 release: local caller must present the claim's LEASE_NONCE (hash mismatch/absent) — set FORCE_RELEASE=1 to break glass
+CLAIMED factory/leases/selftest-lease-cas-14269-t1 (run local nonce 17bebcd2-3837-4abf-b76d-e11fa19a72cf)
+REFUSED factory/leases/selftest-lease-cas-14269-t1 release: local caller must present the claim's LEASE_NONCE (hash mismatch/absent) — set FORCE_RELEASE=1 to break glass
 ::notice::local release authorized by per-claim nonce match
-RELEASED factory/leases/selftest-lease-cas-13557-t1 (ownership verified)
+RELEASED factory/leases/selftest-lease-cas-14269-t1 (ownership verified)
 ::notice::local release authorized by per-claim nonce match
-RELEASED factory/leases/selftest-lease-cas-13557-t2 (ownership verified)
+RELEASED factory/leases/selftest-lease-cas-14269-t2 (ownership verified)

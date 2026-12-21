@@ -117,7 +117,9 @@ def append(row: dict) -> None:
     row.setdefault("ts", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     enrich(row)
     with LEDGER.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+        # Round-19 (P2): allow_nan=False — a NaN/Inf token would serialize
+        # as invalid JSON (json.dumps default emits bare NaN/Infinity).
+        f.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
 
 
 def _row_key(row: dict) -> str | None:
@@ -226,6 +228,11 @@ def _load_rows(days: int) -> list[dict]:
         # zero tokens no longer reaches the model-qualification alarm).
         if not isinstance(row, dict):
             continue
+        # Round-19 (P2): non-finite/bool numerics on the alarm path are
+        # dropped (NaN medians make the >60s comparison silently false).
+        for k in ("queue_wait_s", "app_verified"):
+            if k in row and _finite_number(row[k]) is None:
+                row.pop(k)
         rows.append(enrich(row))
     def _ts(r):
         return _row_epoch(r)
@@ -233,6 +240,19 @@ def _load_rows(days: int) -> list[dict]:
     # excluded — a far-future epoch trivially passes the cutoff and sorts
     # newest-first, poisoning the smoke streak it was flagged to protect.
     return [r for r in rows if not r.get("ts_quarantined") and _ts(r) >= cutoff]
+
+
+def _finite_number(v):
+    """Round-19 (P2): numeric AND finite AND not a bool — NaN/Inf poison
+    medians (comparisons silently never fire) and serialize invalid JSON;
+    JSON true/false coerce to 1.0/0.0 and fabricate measurements."""
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def _safe_float(v, default=None):

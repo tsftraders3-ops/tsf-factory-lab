@@ -659,10 +659,17 @@ def _construction_in_value_context(code: str, symbol: str) -> bool:
 
 def _chain_value_context(tokens: list, idx: int) -> int:
     """Round-12 (P2): walk a receiver chain backward (`foo?.let`,
-    `a.b.c()`, `arr[i]`) to its HEAD and resolve the head's context."""
+    `a.b.c()`, `arr[i]`) to its HEAD and resolve the head's context.
+    Round-19 (P1): '.' is skipped directly, so introducer positions after
+    ANY receiver tail (identifier, `)`, `]`) resolve through the head —
+    `val x = foo().let { X() }`, `val x = arr[0].let { X() }`,
+    `val x = foo.bar { X() }`."""
     k = idx
     while k > 0:
         t = tokens[k - 1]
+        if t == ".":
+            k -= 1
+            continue
         if t.isidentifier():
             k -= 1
             while k > 0 and tokens[k - 1] in (".", "?"):
@@ -843,6 +850,12 @@ def _block_value_context(tokens: list, idx: int) -> int:
         if tok_k.isidentifier():
             # case A — lambda introducer / block keyword (`by lazy {`,
             # `= run {`, bare `else {`): value iff ITS position is one.
+            # Round-19 (P1): an introducer PRECEDED BY '.' (`foo().let {…}`,
+            # `arr[0].let {…}`, `foo.bar {…}`) resolves through the RECEIVER
+            # chain head — the plain-dot branch only knew identifier tails
+            # and a scope-function whitelist, false-failing common wiring.
+            if k >= 1 and tokens[k - 1] == ".":
+                return _chain_value_context(tokens, k)
             return _block_value_context(tokens, k)
         if tok_k == ")":
             # case B — `{` after a call's `)`: resolve the introducer-with-
@@ -920,7 +933,17 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
     # builds — the CONTRACT's manifest_namespace is the app's own namespace
     # for relative-name resolution (same-named services in other packages
     # still rejected).
-    namespace = (root.get("package") or contract.get("manifest_namespace") or "").strip()
+    # Round-19 (P2): a manifest package attr that DIFFERS from the contract's
+    # manifest_namespace is namespace drift — relative declarations then
+    # resolve under the manifest's (attacker-chosen) package and satisfied
+    # the requirement from the wrong namespace. Fail closed.
+    manifest_pkg = (root.get("package") or "").strip()
+    contract_ns = (contract.get("manifest_namespace") or "").strip()
+    if manifest_pkg and contract_ns and manifest_pkg != contract_ns:
+        return [f"MANIFEST_NAMESPACE_DRIFT: manifest package={manifest_pkg!r} != "
+                f"contract manifest_namespace={contract_ns!r} — relative service names "
+                "would resolve under the wrong namespace; fix the manifest or the contract"]
+    namespace = (manifest_pkg or contract_ns)
 
     declared = set()
     # Round-14 (P3): only the manifest's OWN <application> (a DIRECT child of
@@ -1118,7 +1141,18 @@ def main(argv: list[str]) -> int:
     contract_modules = lanes.get("contract_modules", [])
 
     violations = []
+    # Round-19 (P2): every main root ALSO scans its sibling src/debug source
+    # set when one exists (opportunistic — absent debug sets are not a
+    # violation; the canonical nightly artifact IS the debug APK, so debug
+    # overlays are shipped code and placeholder providers there must fail).
+    scan_roots = []
     for root in contract.get("scan_roots", ["native/app/src/main"]):
+        scan_roots.append(root)
+        if root.endswith("/src/main"):
+            debug = root[: -len("src/main")] + "src/debug"
+            if Path(debug).is_dir():
+                scan_roots.append(debug)
+    for root in scan_roots:
         root_path = Path(root)
         if not root_path.is_dir():
             print(f"SCAN_ROOT_MISSING:{root} — the gate refuses to be silently green on a missing tree")
@@ -1991,6 +2025,28 @@ class SelfTest(unittest.TestCase):
                 problems = check_required_bindings(contract, repo_root=str(Path(td)))
                 got = (len(problems) == 0)
                 self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code!r})")
+
+    def test_trailing_lambda_receivers_resolve(self):
+        # Round-19 (P1): `foo().let {}`, `arr[0].let {}`, `foo.bar {}` are
+        # value contexts through the receiver chain head; the direct member
+        # construction still rejects.
+        import tempfile
+        CASES = [
+            ("val x = foo().let { TsfStore(kv) }", True, "call-receiver let"),
+            ("val x = arr[0].let { TsfStore(kv) }", True, "index-receiver let"),
+            ("val x = foo.bar { TsfStore(kv) }", True, "custom trailing lambda"),
+            ("val z = x.TsfStore(kv)", False, "member construction rejects"),
+            ("fun f() { foo().let { TsfStore(kv) } }", False, "discarded trailing lambda"),
+        ]
+        for code, expect, label in CASES:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text("object C { " + code + " }\n", encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                problems = check_required_bindings(contract, repo_root=str(Path(td)))
+                got = (len(problems) == 0)
+                self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code})")
 
     def test_operator_and_grouping_discarded_statements_rejected(self):
         # Round-18 (P2): `&&`/`||`/`?:`/grouping-paren predecessors resolve
