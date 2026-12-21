@@ -59,6 +59,9 @@ jobs:
         # was masked, and the P0 alert existed only in the log. Create them
         # idempotently FIRST; only the label pre-create keeps || true (it is
         # idempotent), the issue create itself no longer masks failures.
+        # Round-10 (P2): !cancelled — a lint failure must not skip label
+        # creation (later steps need the labels even on a bad night).
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -100,7 +103,11 @@ jobs:
           if [ "$missing" -ne 0 ]; then
             echo "::error::heartbeat found missing workflows — issue(s) filed; continuing hygiene steps (non-starving)"
           fi
-          exit 0
+          # Round-10 (P2): the heartbeat now EXITS with its real status — the
+          # later steps run on !cancelled() so a red heartbeat no longer
+          # starves them, but the STEP conclusion must tell the truth (the
+          # round-9 'exit 0' contradicted the in-file visibility claim).
+          exit "$missing"
 
       - name: Prune wip branches + sweep claim leases (fail-closed)
         if: ${{ !cancelled() }}

@@ -162,8 +162,16 @@ def _lex_kotlin(text: str, drop_templates: bool) -> str:
                 i = j; continue
             i += 1
         elif m == "char":
+            # round-10 (P3): full escape-sequence consumption — `\u0041`
+            # previously popped the char state after two chars, leaving a
+            # phantom open quote that swallowed the next character/newline
+            # and shifted line numbers.
             if c == "\\":
-                i += 2
+                nxt = text[i + 1] if i + 1 < n else ""
+                if nxt == "u":
+                    i += 6  # \\uXXXX
+                else:
+                    i += 2
                 if i < n and text[i] == "'":
                     i += 1
                 stack.pop(); continue
@@ -395,6 +403,14 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
         #   mention      → any non-import reference (fallback for pure types).
         code_no_imports = re.sub(r"^[ \t]*import\s+.*$", "", code, flags=re.M)
         mode = binding.get("usage", "mention")
+        # Blind-Critic round-10 (P2): fail-closed usage validation — a typo'd
+        # mode ("constrution") previously fell through to the weakest
+        # mention check and could satisfy a binding it was never meant to.
+        if mode not in ("construction", "call", "mention"):
+            problems.append(
+                f"CONTRACT_MALFORMED_USAGE:{symbol or '<empty>'}/usage={mode!r} "
+                f"(allowed: construction | call | mention)")
+            continue
         sym = re.escape(symbol)
         if mode == "construction":
             # Blind-Critic round-9 (P1): token-adjacency classifier replaces
@@ -431,10 +447,13 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
 # Round-9 (P1-2) value-context token set for the construction classifier.
 # NOTE: `{` is NOT blindly accepted — `by lazy { X() }` is a value context
 # but `fun f() { X() }` / `if (x) { X() }` are statement contexts. A `{`
-# prev-token is accepted only when the token before the `{` is a known
-# value-lambda introducer (lazy/run/apply/also/let) — see the classifier.
+# prev-token is accepted only when the lambda-introducer lookback (round-10
+# P2: identifier + optional (...) args + value-context token before it)
+# puts the lambda itself in a value position. `:` is NOT blanket-accepted
+# (round-10 P2: supertype `class C : Base()` over-accepts) — type positions
+# are covered by call/mention usage modes instead.
 _VALUE_CONTEXT_PREV = {
-    "=", "return", "else", "->", ",", "(", "[", ":",
+    "=", "return", "else", "->", ",", "(", "[",
     "by", "in", "is", "as", "to", "until", "downTo", "step",
     "&&", "||", "?:", "return@",
 }
@@ -479,15 +498,49 @@ def _construction_in_value_context(code: str, symbol: str) -> bool:
         # `return@label TsfStore(...)`: tokenizer yields 'return@loop' as one token
         if prev.startswith("return@"):
             return True
-        # `by lazy { TsfStore(kv) }` — `{` prev-token accepted ONLY when the
-        # token before the `{` is a known value-lambda introducer; a `fun f() {`
-        # / `if (x) {` / `else {` block is a STATEMENT context (discard).
-        # (round-9 P1: `{` was previously accepted blindly, making the bare
-        # function-body construction pass — the exact false positive the
-        # round-8 fix had closed.)
-        if prev == "{" and idx >= 2 and tokens[idx - 2][0] in {
-                "lazy", "run", "apply", "also", "let"}:
-            return True
+        # Lambda/block lookback (round-10 P2): a `{`-block counts as a VALUE
+        # context only when the lambda/block ITSELF sits in one:
+        #   case A — `{` preceded by an identifier (lambda introducer or
+        #     block keyword): require a value-context token before it.
+        #     `by lazy { X() }`, `= provide { X() }` accept; a bare
+        #     `fun f() { run { X() } }` / `else { X() }` rejects.
+        #   case B — `{` preceded by `)`: walk back to the matching `(`;
+        #     the token before it is the introducer-with-args (lazy(NONE),
+        #     synchronized(l), with(x)); require a value-context token
+        #     before THAT. `val x = synchronized(l) { X() }` accepts;
+        #     statement-position rejects.
+        #   case C — `{` directly preceded by a value-context token
+        #     (lambda literal `val f = { X() }`).
+        if prev == "{" and idx >= 2:
+            k = idx - 2
+            tok_k = tokens[k][0]
+            if isinstance(tok_k, str) and tok_k.isidentifier():
+                if k >= 1:
+                    before = tokens[k - 1][0]
+                    if before in _VALUE_CONTEXT_PREV or before == "by" \
+                            or before.startswith("return@"):
+                        return True
+            elif tok_k == ")":
+                depth = 0
+                j = k
+                while j >= 0:
+                    t = tokens[j][0]
+                    if t == ")":
+                        depth += 1
+                    elif t == "(":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j -= 1
+                if j >= 2 and isinstance(tokens[j - 1][0], str) \
+                        and tokens[j - 1][0].isidentifier():
+                    before = tokens[j - 2][0]
+                    if before in _VALUE_CONTEXT_PREV or before == "by" \
+                            or before.startswith("return@"):
+                        return True
+            else:
+                if tok_k in _VALUE_CONTEXT_PREV or tok_k.startswith("return@"):
+                    return True
         # `if (x) TsfStore(kv)` — the then-arm follows the condition's `)`.
         # Accept ONLY when the matching `(` is itself preceded by `if`
         # (a plain call's `)` followed by a construction is a discarded
@@ -510,9 +563,11 @@ def _construction_in_value_context(code: str, symbol: str) -> bool:
 
 
 def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
-    """Required services must be REAL <service android:name=...> elements
-    (XML-parsed: commented-out declarations do not pass). Tolerant of
-    namespace-less test fragments by injecting the android namespace."""
+    """Required services must be REAL enabled <service> elements declared
+    INSIDE <application> (XML-parsed: commented-out declarations do not pass;
+    non-Android `*service`-suffixed tags do not count; a declared-but-disabled
+    service cannot satisfy a required binding). Tolerant of namespace-less
+    test fragments by injecting the android namespace."""
     if not manifest_path.exists():
         return [f"manifest missing: {manifest_path}"]
     text = manifest_path.read_text(encoding="utf-8", errors="ignore")
@@ -522,12 +577,22 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
         root = ET.fromstring(text)
     except ET.ParseError as e:
         return [f"manifest unparseable: {e}"]
+
+    def _local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
     declared = set()
     for el in root.iter():
-        if el.tag.endswith("service"):
-            name = el.get("{http://schemas.android.com/apk/res/android}name",
-                          el.get("android:name", ""))
-            if name:
+        if _local(el.tag) != "application":
+            continue
+        for child in el:
+            if _local(child.tag) != "service":
+                continue
+            name = child.get("{http://schemas.android.com/apk/res/android}name",
+                             child.get("android:name", ""))
+            enabled = child.get("{http://schemas.android.com/apk/res/android}enabled",
+                               child.get("android:enabled", ""))
+            if name and enabled != "false":
                 declared.add(name)
     missing = []
     for service in contract.get("required_manifest_services", []):
@@ -856,6 +921,7 @@ class SelfTest(unittest.TestCase):
         for body in (
             "object C { fun d(): TsfStore { return TsfStore(kv) } }\n",                # return
             "object C { val a by lazy { TsfStore(kv) } }\n",                            # lazy block
+            "object C { val a by lazy(NONE) { TsfStore(kv) } }\n",                     # lazy(NONE) block (round-10)
             "object C { val c = if (x) TsfStore(kv) else other }\n",                     # if/else arm
             "object C { fun p() { provide(TsfStore(kv)) } }\n",                         # argument comma/paren
             "object C { val q: TsfStore = TsfStore(kv) }\n",                             # explicit type + assignment
@@ -865,6 +931,8 @@ class SelfTest(unittest.TestCase):
             "object C { fun d() = run { return@run TsfStore(kv) } }\n",                 # return@label
             "object C { val w = when (x) { 1 -> TsfStore(kv) else -> other } }\n",       # when arm
             "object C { val e = flag && TsfStore(kv) }\n",                               # && arm
+            "object C { val x = provide { TsfStore(kv) } }\n",                           # value-lambda provide (round-10)
+            "object C { val x = synchronized(lock) { TsfStore(kv) } }\n",               # value-lambda synchronized (round-10)
         ):
             self.assertEqual(ctx_case(body), [],
                              f"construction context must satisfy alone: {body[:60]}")
@@ -873,6 +941,8 @@ class SelfTest(unittest.TestCase):
             "object C { val g = Outer.TsfStore(kv) }\n",          # member call — NOT a construction
             "fun f() { TsfStore(kv) }\n",                          # bare discarded statement
             "if (x) { TsfStore(kv) }\n",                           # if-block discard
+            "fun f() { run { TsfStore(kv) } }\n",                 # statement-position run-lambda (round-10 P2)
+            "fun f() { synchronized(lock) { TsfStore(kv) } }\n",  # statement-position synchronized (round-10)
             "object C { val s = \"${TsfStore(kv)}\" }\n",           # template-only = display text
         ):
             self.assertNotEqual(ctx_case(body), [],
@@ -988,6 +1058,62 @@ class SelfTest(unittest.TestCase):
             self.assertEqual(len(todo_hits), 2, "both executable TODO calls flagged")
             lines = sorted(v["line"] for v in todo_hits)
             self.assertEqual(lines, [1, 2])
+
+    def test_usage_mode_fail_closed(self):
+        # Round-10 (P2): a typo'd usage mode must NOT fall through to the
+        # weakest mention check.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "A.kt"
+            target.write_text("object A { val x = TsfStore(kv) }\n", encoding="utf-8")
+            contract = {"required_bindings": [
+                {"file": str(target), "symbol": "TsfStore", "usage": "constrution"}]}
+            problems = check_required_bindings(contract, repo_root=str(Path(td)))
+            self.assertEqual(len(problems), 1)
+            self.assertIn("CONTRACT_MALFORMED_USAGE", problems[0])
+
+    def test_char_unicode_escape_keeps_line_numbers(self):
+        # Round-10 (P3): `'\u0041'` previously left a phantom open quote
+        # that swallowed the following newline and shifted line numbers.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = "val c = '\\u0041'\nval b = DemoCatalog.x\n"
+            (root / "A.kt").write_text(src, encoding="utf-8")
+            vs = scan_violations(str(root), {"forbidden_symbols": ["DemoCatalog"],
+                                             "forbidden_patterns": [], "allow_paths": []})
+            self.assertTrue(vs)
+            self.assertEqual(vs[0]["line"], 2,
+                             "symbol after a unicode char escape must stay on its source line")
+
+    def test_manifest_service_strictness(self):
+        # Round-10 (P3): `<myservice>`-suffixed tags do not count; services
+        # must live INSIDE <application>; android:enabled="false" cannot
+        # satisfy a required service.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "AndroidManifest.xml"
+            contract = {"required_manifest_services": ["PlaybackService"]}
+            base = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                    '<application>%s</application></manifest>')
+            # decoy: wrong tag suffix, right name — must NOT count
+            mp.write_text(base % '<myservice android:name=".PlaybackService"/>', encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract),
+                             ["MISSING_SERVICE:PlaybackService"])
+            # decoy: real service but DISABLED — must NOT count
+            mp.write_text(base % '<service android:name=".PlaybackService" android:enabled="false"/>',
+                          encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract),
+                             ["MISSING_SERVICE:PlaybackService"])
+            # decoy: real enabled service OUTSIDE <application> — must NOT count
+            mp.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                          '<service android:name=".PlaybackService"/><application/></manifest>',
+                          encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract),
+                             ["MISSING_SERVICE:PlaybackService"])
+            # real: enabled service inside application — counts
+            mp.write_text(base % '<service android:name=".PlaybackService"/>', encoding="utf-8")
+            self.assertEqual(check_manifest_services(mp, contract), [])
 
     def test_ownership_dynamic_includes_fail_closed(self):
         # Round-9 (P2): literal-only include parsing passed dynamic module

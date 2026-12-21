@@ -210,10 +210,21 @@ jobs:
             /tmp/telemetry-*.json
           if-no-files-found: warn
 
-  gate-and-publish:
+  gate:
+    # Blind-Critic round-10 (P0): the build gate and the tokened publish
+    # previously shared ONE runner/worktree — patch-controlled Gradle code
+    # could rewrite run_worker.sh/.git/hooks during the "tokenless" gate and
+    # have the tampered code execute in the tokened step. The build gate now
+    # runs on its OWN disposable runner with ZERO tokens in the whole job;
+    # the publish job below gets a FRESH runner.
     needs: session
+    if: ${{ !cancelled() && needs.session.outputs.base_sha != '' }}
+    # P1-R10: an honest free-limit session exit still ships its partial
+    # patch — the gate runs on !cancelled, not the default success().
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     env:
       BASE_SHA: ${{ needs.session.outputs.base_sha }}
     steps:
@@ -223,7 +234,7 @@ jobs:
           name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
           path: /tmp/session-in
 
-      - name: Fresh checkout (TRUSTED scripts)
+      - name: Fresh checkout (no credentials in this job at all)
         uses: actions/checkout@v4
         with:
           ref: native-kotlin-compose
@@ -233,7 +244,7 @@ jobs:
       - name: Apply session patch (immutable-base verification; empty = no-op)
         run: |
           set -euo pipefail
-          BASE="${BASE_SHA:?BASE_SHA missing — refusing to publish without the immutable base}"
+          BASE="${BASE_SHA:?BASE_SHA missing — refusing to gate without the immutable base}"
           CURRENT="$(git rev-parse HEAD)"
           if [ "$CURRENT" != "$BASE" ]; then
             echo "::error::integration ref moved during the session job ($BASE -> $CURRENT) — re-run instead of publishing onto a moved base"
@@ -244,50 +255,110 @@ jobs:
             exit 1
           fi
           # Blind-Critic round-9 (P1): a ZERO-SIZE patch is an explicit NO-OP
-          # (idle/zero-progress cycle) — feeding it to `git apply --check`
-          # dies with 'No valid patches in input' and fails an otherwise
-          # clean cycle. Skip the apply; the riders check below sees a
-          # nothing-staged tree and publishes a no-op cycle.
+          # (idle/zero-progress cycle) — `git apply --check` on empty input
+          # dies with 'No valid patches in input'. Skip the apply.
           if [ ! -s /tmp/session-in/session-patch.patch ]; then
-            echo "::notice::session produced an EMPTY patch — zero-progress no-op cycle (lease will be released on publish)"
+            echo "::notice::session produced an EMPTY patch — zero-progress no-op cycle"
           else
             git apply --check /tmp/session-in/session-patch.patch
             git apply /tmp/session-in/session-patch.patch
             git add -A
           fi
-          echo "patched tree ready for the trusted gate"
+          echo "patched tree ready for the tokenless gate"
 
-      - name: Reject .github/.opencode riders (trusted surfaces)
+      - name: Reject riders (trusted surfaces + module-shadowing)
         run: |
           set -euo pipefail
           # Blind-Critic round-9 (P2): .opencode/ joins .github/ as a
-          # trusted surface — the scout agent harness and its model/permissions
-          # frontmatter are factory infrastructure, never worker output.
+          # trusted surface. Round-10 (P0): TOP-LEVEL *.py additions and
+          # sitecustomize/usercustomize.py ANYWHERE are also rejected — a
+          # patch-planted repo-root yaml.py shadows `import yaml` for any
+          # stdin-python run with cwd=repo-root, and sitecustomize.py is
+          # auto-imported by the interpreter itself.
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
-          if [ -n "$RIDERS" ]; then
-            echo "::error::session work carries .github/.opencode changes (trusted surface) — rejected"
-            echo "$RIDERS"
+          SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+            echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
+            printf '%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_AUTO"
             exit 1
           fi
 
-      - name: Lane gate — tokenless build gate on the patched tree
-        # Blind-Critic round-9 (P1): the patched tree contains
-        # patch-controlled build.gradle.kts/unit-test code; executing it
-        # with GH_TOKEN/CHAIN_DISPATCH_TOKEN in the process env lets that
-        # code read/exfiltrate the tokens. The build gate therefore runs
-        # HERE — tokenless, driven by lanes.json build_command — BEFORE the
-        # tokened publish step, which passes LANE_GATE_ALREADY_PASSED=1 so
-        # a patched engine skips its own gate run (REQUIRED engine patch —
-        # AGENT1_MIGRATION_GUIDE Phase R4b: run_worker.sh --publish-only
-        # must honor the flag and scrub token env around any Gradle
-        # execution it still performs).
+      - name: Tokenless build gate on the patched tree
+        # Round-9 (P1) + round-10 (P0): the patched tree's Gradle/build
+        # code executes HERE — on this job's disposable runner with ZERO
+        # tokens (no secrets exist in this job's env at all). Whatever it
+        # tampers with dies with this runner.
         run: |
           set -euo pipefail
-          CMD="$(python3 -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
-          echo "tokenless pre-gate: ${CMD}"
+          CMD="$(python3 -I -c "import json; print(json.load(open('.github/factory/lanes.json'))['build_command'])")"
+          echo "tokenless gate: ${CMD}"
           env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash -c "${CMD}"
 
-      - name: Lane gate + publish + telemetry (TRUSTED job holds the tokens)
+  publish:
+    needs: [session, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ needs.session.outputs.base_sha }}
+    steps:
+      - name: Download the session patch (DATA, again — fresh runner)
+        uses: actions/download-artifact@v4
+        with:
+          name: worker-session-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: /tmp/session-in
+
+      - name: Fresh checkout (TRUSTED scripts — this runner is clean)
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Snapshot the PRISTINE trusted scripts (before any patch application)
+        run: |
+          # Round-10 (P0): the engine script executed below runs from THIS
+          # pristine origin snapshot — a patch (riders-checked to keep
+          # .github clean) can never substitute the executed script.
+          rm -rf /tmp/pristine-github
+          cp -r .github /tmp/pristine-github
+          find /tmp/pristine-github -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Re-apply session patch as DATA (immutable-base verification)
+        run: |
+          set -euo pipefail
+          BASE="${BASE_SHA:?BASE_SHA missing — refusing to publish without the immutable base}"
+          CURRENT="$(git rev-parse HEAD)"
+          if [ "$CURRENT" != "$BASE" ]; then
+            echo "::error::integration ref moved during the session job ($BASE -> $CURRENT) — re-run instead of publishing onto a moved base"
+            exit 1
+          fi
+          if [ ! -f /tmp/session-in/session-patch.patch ]; then
+            echo "::error::no session patch artifact — nothing to publish"
+            exit 1
+          fi
+          if [ ! -s /tmp/session-in/session-patch.patch ]; then
+            echo "::notice::EMPTY patch — zero-progress no-op cycle (publish releases the lease, pushes nothing new)"
+          else
+            git apply --check /tmp/session-in/session-patch.patch
+            git apply /tmp/session-in/session-patch.patch
+            git add -A
+          fi
+          echo "patched tree ready for the tokened publish"
+
+      - name: Re-verify riders on THIS runner (same rules as the gate job)
+        run: |
+          set -euo pipefail
+          RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
+          SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+            echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
+            exit 1
+          fi
+
+      - name: Publish + telemetry (TRUSTED job holds the tokens; gate already passed)
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
@@ -297,11 +368,12 @@ jobs:
         run: |
           # Engine contract: run_worker.sh --publish-only publishes with
           # --force-with-lease onto the lane branch, writes telemetry,
-          # dispatches the chain, and RELEASES the lease on green. The lane
-          # Gradle gate ALREADY ran tokenlessly in the pre-gate step above
-          # (LANE_GATE_ALREADY_PASSED=1) so NO gradle execution of
-          # patch-controlled code happens in THIS tokened step (round-9 P1).
-          bash .github/scripts/run_worker.sh --publish-only
+          # dispatches the chain, and RELEASES the lease on green. The build
+          # gate ALREADY passed on the gate job's separate tokenless runner;
+          # LANE_GATE_ALREADY_PASSED=1 (REQUIRED engine patch R4b) means no
+          # Gradle execution of patch-controlled code in THIS tokened step.
+          # Round-10 (P0): the engine script runs from the PRISTINE snapshot.
+          bash /tmp/pristine-github/scripts/run_worker.sh --publish-only
 
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()

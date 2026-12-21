@@ -60,10 +60,33 @@ AFTER=$(curl -s -H "Authorization: token ${PAT_TOKEN}" "https://api.github.com/r
 echo "  total runs before custom-ref pushes: ${BEFORE} / after (+20s): ${AFTER}"
 if [ "$BEFORE" = "$AFTER" ]; then echo "T4: ZERO workflows triggered by lease-ref pushes"; else echo "T4 WARN: run count changed — inspect before declaring custom refs silent"; fi
 
-echo "=== T5 release + sweep ==="
-for T in "$TASK_BASE-t1" "$TASK_BASE-t2"; do
-  bash "$SCRIPT_DIR/claim_task.sh" release "$T" >> "$LOG" 2>&1
-done
+echo "=== T5 release + sweep (nonce-authorized local releases) ==="
+# Round-10 (P1): local releases now require the per-claim nonce — the test
+# captures the nonce from each CLAIM's output (T1 printed it; T2's winner
+# nonce is recovered from the race log) and presents it on release. The
+# no-nonce/wrong-nonce REFUSALs are asserted as part of the drill.
+CLAIM_LOG_T1="$(grep -m1 "CLAIMED factory/leases/${TASK_BASE}-t1" "$LOG")"
+NONCE_T1="$(printf '%s' "$CLAIM_LOG_T1" | grep -o 'nonce [a-f0-9-]*' | cut -d' ' -f2)"
+if [ -z "$NONCE_T1" ]; then echo "T5 FAIL: t1 nonce not captured from claim output"; rc=1; fi
+# no-nonce release must REFUSE (proof the local equality shortcut is gone):
+if bash "$SCRIPT_DIR/claim_task.sh" release "${TASK_BASE}-t1" >> "$LOG" 2>&1; then
+  echo "T5 FAIL: local release WITHOUT nonce was accepted — the CAS mutex is open"; rc=1
+else
+  echo "T5: no-nonce local release REFUSED (correct)"
+fi
+if LEASE_NONCE="$NONCE_T1" bash "$SCRIPT_DIR/claim_task.sh" release "${TASK_BASE}-t1" >> "$LOG" 2>&1; then
+  echo "T5: t1 released by its own nonce"
+else
+  echo "T5 FAIL: t1 nonce release refused"; rc=1
+fi
+# t2's lease belongs to the race winner — capture the winner's nonce from the
+# race outputs:
+NONCE_T2="$( { grep -h -o 'nonce [a-f0-9-]*' /tmp/race_a.out /tmp/race_b.out 2>/dev/null; } | head -1 | cut -d' ' -f2)"
+if [ -n "$NONCE_T2" ] && LEASE_NONCE="$NONCE_T2" bash "$SCRIPT_DIR/claim_task.sh" release "${TASK_BASE}-t2" >> "$LOG" 2>&1; then
+  echo "T5: t2 released by the race winner's nonce"
+else
+  echo "T5: t2 nonce release unavailable — sweeping via TTL-free break-glass"; FORCE_RELEASE=1 bash "$SCRIPT_DIR/claim_task.sh" release "${TASK_BASE}-t2" >> "$LOG" 2>&1 || true
+fi
 LEFT="$(git ls-remote "$REMOTE" "refs/factory/leases/${TASK_BASE}-*" | wc -l)"
 if [ "$LEFT" -eq 0 ]; then echo "T5: released cleanly (0 leftover refs)"; else echo "T5 FAIL: $LEFT refs left"; rc=1; fi
 

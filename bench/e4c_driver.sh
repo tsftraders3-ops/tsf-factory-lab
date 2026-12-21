@@ -239,6 +239,14 @@ if [ "$VARIANT" = "pool" ]; then
   if [ "$FL" = "1" ]; then
     echo "POOL: primary died free-limited; sustained-probing $SWITCH_MODEL on same IP"
     sleep "$GAP_S"
+    # Blind-Critic round-10 (P2): fresh worklog PER PHASE — the switch and
+    # control probes must start from the SAME empty state the primary did
+    # (the shared inherited PROGRESS.md let a model skip already-done specs
+    # and contaminated the independence measurement).
+    rm -rf bench/worklog
+    mkdir -p bench/worklog
+    : > bench/worklog/digest.md
+    : > bench/worklog/PROGRESS.md
     # switch-model sustained probe (same task shape, short budget)
     S0="$(date +%s)"
     timeout --signal=TERM --kill-after=20s 300s \
@@ -253,6 +261,11 @@ if [ "$VARIANT" = "pool" ]; then
     emit pool switch_sustained_probe "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"free_limit\":$SFL,\"tok_in\":$STIN,\"tool_calls\":$STOOLS,\"turn_s\":$(( S1 - S0 ))"
     echo "POOL-B sustained switch=$SWITCH_MODEL rc=$SRC free_limit=$SFL tok_in=$STIN tools=$STOOLS turn_s=$((S1-S0))"
     sleep "$GAP_S"
+    # round-10 (P2): fresh worklog for the control probe too.
+    rm -rf bench/worklog
+    mkdir -p bench/worklog
+    : > bench/worklog/digest.md
+    : > bench/worklog/PROGRESS.md
     # control: the SAME sustained shape on the SAME model that died — a clean
     # control here (free_limit=1) shows the sustained shape still trips for the
     # dead pool, making a clean switch probe genuinely informative.

@@ -43,6 +43,14 @@ if [ -n "$task" ] && [ "${valid_task:-0}" -ne 1 ]; then
   echo "usage: task-id must be a slug [a-zA-Z0-9._-] (got '$task')" >&2
   exit 2
 fi
+# Blind-Critic round-10 (P3): the slug regex still accepts `..`, `a.`,
+# `foo.lock` — strings git cannot use as a single ref component; they die
+# later as misleading push errors. Validate as the ACTUAL ref git will
+# receive (check-ref-format also rejects the .lock suffix).
+if [ -n "$task" ] && ! git check-ref-format "refs/factory/leases/$task" >/dev/null 2>&1; then
+  echo "usage: task-id '$task' is not a valid single git ref component under refs/factory/leases/ (got '$task')" >&2
+  exit 2
+fi
 
 lease_ref() { echo "$LEASE_PREFIX/$1"; }
 local_ref() { echo "$LOCAL_PREFIX/$1"; }
@@ -68,7 +76,15 @@ lease_age_minutes() { # lease_age_minutes <task> -> "<age>" or "UNKNOWN"
 
 lease_owner_run_id() { # lease_owner_run_id <sha> -> run id from the ANCHORED lease trailer
   local sha="$1"
-  git show -s --format=%B "$sha" 2>/dev/null | awk '/^lease .* by run /{for(i=1;i<=NF;i++) if($i=="run"){print $(i+1); exit}}'
+  # Round-10 (P3): anchored 'by run' parse — a task literally named 'run'
+  # made the old first-'run'-token scan return the task name. The marker is
+  # the word pair 'by run' followed by the id and 'attempt'. Local leases
+  # use the non-numeric id 'local', so the id pattern is alnum/_/-/.
+  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="by" && $(i+1)=="run" && $(i+2) ~ /^[A-Za-z0-9._-]+$/ && $(i+3)=="attempt"){print $(i+2); exit}}'
+}
+lease_nonce() { # lease_nonce <sha> -> the per-claim nonce from the lease message
+  local sha="$1"
+  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="nonce"){print $(i+1); exit}}'
 }
 
 is_full_sha() { # is_full_sha <s> -> 0 iff a 40-hex full SHA (guards bogus rev-parse output)
@@ -136,7 +152,15 @@ do_claim() {
   # claimers in the same second can never mint the identical commit (the
   # loser's push would otherwise be a no-op "up-to-date" and BOTH would
   # believe they hold the lease).
-  lease_commit="$(git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce $(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) at $(date -u +%FT%TZ)")"
+  # Blind-Critic round-10 (P0): a FRESH GitHub runner has NO git identity —
+  # bare `git commit-tree` dies with 'empty ident name' and the claim
+  # returns 2 before any session starts. The lease commit's identity is
+  # therefore explicit env, scoped to THIS invocation only.
+  lease_commit="$(GIT_AUTHOR_NAME=tsf-factory-lease \
+    GIT_AUTHOR_EMAIL=tsf-factory-lease@users.noreply.github.com \
+    GIT_COMMITTER_NAME=tsf-factory-lease \
+    GIT_COMMITTER_EMAIL=tsf-factory-lease@users.noreply.github.com \
+    git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce $(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) at $(date -u +%FT%TZ)")"
   # validate the commit before pushing: an empty/failed lease_commit would
   # turn the refspec into an empty-source DELETE.
   if ! is_full_sha "$lease_commit"; then
@@ -147,7 +171,9 @@ do_claim() {
   # requires the ref to NOT exist — an atomic create-if-absent that also
   # rejects when an identical commit is already at the ref.
   if git push origin --force-with-lease="$(lease_ref "$task"):" "$lease_commit:$(lease_ref "$task")" >/dev/null 2>&1; then
-    echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local})"
+    # Round-10 (P1): surface the per-claim nonce so a LOCAL caller can later
+    # authorize its own release (LEASE_NONCE); CI callers use the run-id path.
+    echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local} nonce $(lease_nonce "$lease_commit"))"
     return 0
   fi
   echo "CLAIM_LOST factory/leases/$task (concurrent winner)"
@@ -183,9 +209,25 @@ do_release() {
         echo "REFUSED factory/leases/$task release: owner unparseable (set FORCE_RELEASE=1 to break glass)" >&2
         return 1
       fi
-      if [ "$owner" != "$me" ]; then
-        echo "REFUSED factory/leases/$task release: owned by run ${owner}, caller is ${me} (set FORCE_RELEASE=1 to break glass)" >&2
-        return 1
+      if [ -n "${GITHUB_RUN_ID:-}" ]; then
+        # CI path: the caller IS its run id — ownership is the run-id match.
+        if [ "$owner" != "$me" ]; then
+          echo "REFUSED factory/leases/$task release: owned by run ${owner}, caller is ${me} (set FORCE_RELEASE=1 to break glass)" >&2
+          return 1
+        fi
+      else
+        # Blind-Critic round-10 (P1): a LOCAL caller (`me` == 'local') could
+        # release ANY locally-minted lease — including a concurrent local
+        # winner's — collapsing the CAS mutex. Local release now REQUIRES
+        # the per-claim NONCE captured at claim time (LEASE_NONCE env); the
+        # owner=='local' equality shortcut is GONE. Break glass: FORCE_RELEASE=1.
+        local nonce
+        nonce="$(lease_nonce "$sha")"
+        if [ -z "${LEASE_NONCE:-}" ] || [ -z "$nonce" ] || [ "$nonce" != "${LEASE_NONCE:-}" ]; then
+          echo "REFUSED factory/leases/$task release: local caller must present the claim's LEASE_NONCE (got '${LEASE_NONCE:-none}', lease holds a different/unknown nonce) — set FORCE_RELEASE=1 to break glass" >&2
+          return 1
+        fi
+        echo "::notice::local release authorized by per-claim nonce match"
       fi
     fi
     if expected_value_delete "$(lease_ref "$task")" "$sha"; then

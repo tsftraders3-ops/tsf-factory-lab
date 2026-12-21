@@ -26,7 +26,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 rc=0
 for f in .github/workflows/*.yml .github/workflows/*.yaml; do
   [ -f "$f" ] || continue
-  python3 - "$f" <<'PY' || rc=1
+  python3 -I - "$f" <<'PY' || rc=1
 import re, sys
 import yaml
 
@@ -43,7 +43,9 @@ KNOWN_TRIGGERS = {
     "fork", "page_build", "public", "status", "watch", "check_run",
     "check_suite", "discussion", "discussion_comment", "label",
     "milestone", "project", "projects_v2_item", "registry_package",
-    "merge_group", "merge_queue",
+    "merge_group", "merge_queue", "workflow_call", "gollum", "member",
+    "team", "org_block", "project_card", "project_column",
+    "repository_vulnerability_alert", "security_and_analysis",
 }
 
 def normalize_triggers(raw):
@@ -175,7 +177,7 @@ for wf in $REQUIRED; do
     echo "LINT-FAIL: REQUIRED workflow missing: $wf"
     rc=1
   else
-    python3 - "$wf" <<'PY' || rc=1
+    python3 -I - "$wf" <<'PY' || rc=1
 import sys, yaml
 path = sys.argv[1]
 doc = yaml.safe_load(open(path, encoding="utf-8"))

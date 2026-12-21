@@ -149,6 +149,11 @@ jobs:
 
   gate-and-publish:
     needs: merge
+    # Blind-Critic round-10 (P1): the default success() condition skipped
+    # the gate (and the lease release + telemetry persist) whenever the
+    # merge job exited nonzero AFTER exporting its partial train patch —
+    # the exact honest-exit case the export step was built for.
+    if: ${{ !cancelled() && needs.merge.outputs.MERGE_BASE_SHA != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -198,25 +203,36 @@ jobs:
           fi
           echo "patched tree ready for the trusted gate"
 
-      - name: Reject .github riders (destination-aware, trusted surface)
+      - name: Reject .github riders + shadow modules (destination-aware, trusted surface)
         run: |
           set -euo pipefail
           # Blind-Critic round-7: text-grepping the patch misses renames INTO
           # .github and quoted paths. Plumbing-grade check: the staged tree
           # is diffed against the immutable base by NAME on both sides.
+          # Round-10 (P0): top-level *.py additions and
+          # sitecustomize/usercustomize.py anywhere are ALSO riders — a
+          # patch-planted repo-root yaml.py/re.py shadows stdlib/third-party
+          # imports for any python run with cwd=repo-root (the lint's
+          # stdin-python), and sitecustomize.py auto-imports.
           RIDERS="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- .github)"
-          if [ -n "$RIDERS" ]; then
-            echo "::error::merge train carries .github changes (trusted surface) — rejected before publish"
-            echo "$RIDERS"
+          SHADOW_ROOT="$(git diff --cached --name-status "$MERGE_BASE_SHA" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          SHADOW_AUTO="$(git diff --cached --name-status "$MERGE_BASE_SHA" | grep -E 'sitecustomize\.py|usercustomize\.py' || true)"
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_AUTO" ]; then
+            echo "::error::merge train carries .github/shadow-module changes — rejected before publish"
+            printf '%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_AUTO"
             exit 1
           fi
 
-      - name: Integration Contract Gate (trusted scripts, patched tree)
+      - name: Integration Contract Gate (PRISTINE scripts, isolated interpreter)
         run: |
           set -euo pipefail
-          python3 .github/scripts/verify_wiring.py --selftest
-          python3 .github/scripts/verify_wiring.py
-          bash .github/scripts/workflow_lint.sh
+          # Round-10 (P0): the gate scripts run from the PRISTINE snapshot
+          # (never the patched worktree) and the lint's stdin-python runs
+          # with -I (cwd shadowing dead). verify_wiring's relative contract
+          # paths still resolve against cwd=repo-root as data.
+          python3 /tmp/pristine-github/scripts/verify_wiring.py --selftest
+          python3 /tmp/pristine-github/scripts/verify_wiring.py
+          bash /tmp/pristine-github/scripts/workflow_lint.sh
 
       - name: Publish + ledger (TRUSTED job holds the tokens)
         env:
@@ -229,7 +245,7 @@ jobs:
           # orchestrator ledger row, and dispatches the tester chain. It runs
           # AFTER the gate in the SAME trusted job — a green gate is a
           # precondition, not a decoration.
-          bash .github/scripts/run_orchestrator.sh --publish-only
+          bash /tmp/pristine-github/scripts/run_orchestrator.sh --publish-only
 
       - name: Seed ledger from origin/telemetry + fold worker sidecars (deduped)
         if: always()
@@ -238,7 +254,18 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p /tmp/telemetry-in telemetry
-          git fetch -q origin telemetry 2>/dev/null || true
+          # Blind-Critic round-10 (P1): the seed fetch was UNAUTHENTICATED
+          # with `|| true` — a transport failure on a private repo silently
+          # created an EMPTY ledger, and the persist step then OVERWROTE the
+          # real telemetry branch with that truncated fold (silent history
+          # loss). Now: authenticated fetch, and rc!=2 (transport) FAILS
+          # the seed — only rc 2 (branch absent) means "fresh ledger".
+          SEED_RC=0
+          git -c "http.extraheader=Authorization: token ${GH_TOKEN}" fetch -q origin telemetry 2>/dev/null || SEED_RC=$?
+          if [ "${SEED_RC:-0}" -ne 0 ] && [ "${SEED_RC:-0}" -ne 2 ]; then
+            echo "::error::telemetry seed fetch transport failure (rc=$SEED_RC) — refusing to fold against an unknown ledger state" >&2
+            exit 1
+          fi
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
             git show origin/telemetry:telemetry/ledger.jsonl > telemetry/ledger.jsonl 2>/dev/null || : > telemetry/ledger.jsonl
             echo "ledger seeded from origin/telemetry ($(wc -l < telemetry/ledger.jsonl) rows)"
@@ -284,12 +311,17 @@ jobs:
           if git rev-parse --verify -q origin/telemetry >/dev/null 2>&1; then
             git checkout -q -B telemetry-persist origin/telemetry \
               || { echo '::error::telemetry persist: checkout -B refused (dirty tree despite reset?)' >&2; exit 1; }
+            # Blind-Critic round-10 (P1): RE-SEED from the BRANCH's own ledger
+            # and re-fold the cycle's sidecars INTO it (deduped) — the persist
+            # never overwrites the branch with a stale seed-side snapshot; a
+            # failed upstream seed cannot delete intervening rows.
+            python3 /tmp/pristine-github/scripts/telemetry_collect.py fold /tmp/telemetry-in
           else
             git checkout -q -B telemetry-persist \
               || { echo '::error::telemetry persist: checkout -B refused' >&2; exit 1; }
+            mkdir -p telemetry
+            cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl
           fi
-          mkdir -p telemetry
-          cp /tmp/folded-ledger.jsonl telemetry/ledger.jsonl
           git add telemetry/ledger.jsonl
           if git diff --cached --quiet; then
             echo "nothing new to commit (all rows deduped)"

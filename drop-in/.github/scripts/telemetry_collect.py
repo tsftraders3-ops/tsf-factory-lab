@@ -256,7 +256,11 @@ def report(days: int = 7) -> int:
         # (Blind-Critic round-2: <= 0 on defaults alarmed on healthy
         # steady-state and single-row ledgers — alarm fatigue).
         alarms.append(f"app_verified DECLINED by {-av_delta} over the window")
-    reworks = [float(r.get("rework_cost_min", 0.0)) for r in rows if "rework_cost_min" in r]
+    # round-10 (P2): _safe_float — a raw/legacy ledger row with a string
+    # rework_cost_min crashed the report (which hygiene treated as a
+    # regression). Unparseable values are missing, not fatal.
+    reworks = [x for x in (_safe_float(r.get("rework_cost_min")) for r in rows if "rework_cost_min" in r)
+               if x is not None]
     if reworks and statistics.median(reworks) > ALARMS["rework_cost_p50_min"]:
         alarms.append(
             f"rework_cost_p50 {statistics.median(reworks):.0f}m > {ALARMS['rework_cost_p50_min']}m")

@@ -98,6 +98,12 @@ class SmokeStartupTest {
         // MediaSessionService) must resolve and bind on the real platform.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = android.content.Intent(context, com.tsf.music.core.audio.PlaybackService::class.java)
+        // Blind-Critic round-10 (P1): a correctly wired Media3
+        // MediaSessionService returns its session binder ONLY for the
+        // SERVICE_INTERFACE action; an action-less component bind falls
+        // through to a null binder and fails this smoke on latch grounds
+        // rather than real binding failure. Set the real action.
+        intent.action = androidx.media3.session.MediaSessionService.SERVICE_INTERFACE
         val resolved = context.packageManager.resolveService(
             intent, android.content.pm.PackageManager.GET_SERVICES
         )
