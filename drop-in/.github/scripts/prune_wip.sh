@@ -77,5 +77,10 @@ for ref in "${WIPS[@]}"; do
 done
 bash "$(dirname "$0")/claim_task.sh" sweep || rc=1
 [ "$STALE_INTEGRATION" = "1" ] && rc=1
-echo "prune complete (rc=$rc${STALE_INTEGRATION:+, stale-integration=merged-detection-disabled})"
+SUFFIX=""
+# Round-20 (P3): the old ${STALE_INTEGRATION:+...} expanded for "0" AND "1"
+# (both non-empty) — every successful run logged the stale warning. The
+# value is tested explicitly now.
+[ "${STALE_INTEGRATION:-0}" = "1" ] && SUFFIX=", stale-integration=merged-detection-disabled"
+echo "prune complete (rc=$rc${SUFFIX})"
 exit $rc

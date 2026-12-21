@@ -122,6 +122,17 @@ expected_value_delete() { # expected_value_delete <ref> <observed-sha> -> 0 iff 
 
 do_claim() {
   [ -n "$task" ] || { echo "claim: task-id required" >&2; return 2; }
+  # Round-20 (P2): transport/config failures used to collapse into
+  # CLAIM_LOST rc-1 (stderr suppressed) — a revoked token or broken auth
+  # masqueraded as an honest concurrent-winner loss forever. An origin
+  # probe first: rc != 0,2 from ls-remote = auth/transport/config failure
+  # -> rc 2 (a LOUD error, never a claim loss).
+  git ls-remote origin "refs/factory/leases/nosuchref-probe" >/dev/null 2>&1
+  PRB=$?
+  if [ "$PRB" -ne 0 ] && [ "$PRB" -ne 2 ]; then
+    echo "CLAIM_TRANSPORT factory/leases origin probe failed (ls-remote rc=$PRB — auth/transport/config) — this is NOT a lost race" >&2
+    return 2
+  fi
   if git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1; then
     if ! fetch_lease "$task"; then
       # FAIL-CLOSED: cannot read the lease => assume it is held (never stale).
@@ -191,10 +202,16 @@ do_claim() {
   # Round-14 (P3): the lease message stores sha256(NONCE) — the RAW nonce
   # exists only in this process's stdout (the rightful caller captures it);
   # repo readers who fetch the lease see only the hash.
+  # Round-20 (P2): pin BOTH author/committer DATES to NOW — a caller
+  # exporting reproducible-build GIT_AUTHOR_DATE/GIT_COMMITTER_DATE minted
+  # a lease timestamped e.g. 2000 that competitors instantly swept as
+  # stale while the holder worked.
   lease_commit="$(GIT_AUTHOR_NAME=tsf-factory-lease \
     GIT_AUTHOR_EMAIL=tsf-factory-lease@users.noreply.github.com \
     GIT_COMMITTER_NAME=tsf-factory-lease \
     GIT_COMMITTER_EMAIL=tsf-factory-lease@users.noreply.github.com \
+    GIT_AUTHOR_DATE="$(date -u +%FT%TZ)" \
+    GIT_COMMITTER_DATE="$(date -u +%FT%TZ)" \
     git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce-hash $(printf '%s' "$NONCE" | sha256sum | cut -d' ' -f1) at $(date -u +%FT%TZ)")"
   # validate the commit before pushing: an empty/failed lease_commit would
   # turn the refspec into an empty-source DELETE.

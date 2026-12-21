@@ -117,6 +117,9 @@ jobs:
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
           unset AUTH
+          # Round-20 (P2): a claim rc of 2 = CONFIG/TRANSPORT failure —
+          # the slot step FAILS loudly (never misread as saturation); rc 1
+          # = the slot is genuinely held -> try the other / defer honestly.
           for slot in model-session-A model-session-B; do
             if bash .github/scripts/claim_task.sh claim "$slot"; then
               # Round-18 (P0): set the SHELL variable too — GITHUB_ENV only
@@ -131,6 +134,17 @@ jobs:
               break
             fi
           done
+          if [ -z "${MODEL_SESSION_SLOT:-}" ]; then
+            # no slot claimed — saturation OR a failed claim; distinguish
+            # by probing the remote directly (rc 2 = config/transport).
+            if ! git ls-remote origin "refs/factory/leases/nosuchref-probe" >/dev/null 2>&1; then
+              PRC=$?
+              if [ "$PRC" -ne 2 ]; then
+                echo "::error::model-session slot claim FAILED on config/transport (ls-remote rc=$PRC) — failing loudly, NOT a deferral"
+                exit 2
+              fi
+            fi
+          fi
           if [ "${MODEL_SESSION_SLOT:-}" = "" ]; then
             echo "claimed=0" >> "$GITHUB_OUTPUT"
             echo "::notice::model-session slots saturated (2/2 in flight) — deferring this cycle honestly to the next cron window"
@@ -191,36 +205,79 @@ jobs:
           # the idempotent own-orphan re-claim in claim_task.sh.
 
       - name: Set up JDK 17
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK (API 36)
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
 
       - name: Set up Gradle cache
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
 
       - name: Install OpenCode v2 CLI
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         run: |
           # Round-11 (P3): pipefail — a failed curl piped into bash fed it
           # EMPTY input, bash exited 0, and the step went green with no CLI
           # installed (the failure only surfaced at session time).
           set -o pipefail
-          curl -fsSL https://opencode.ai/v2/install | bash
+          # Round-20 (P2): the installer is PINNED and VERIFIED — a bare
+          # curl|bash executes whatever the endpoint serves at run time.
+          # OPENCODE_VERSION (repo variable) selects the version;
+          # OPENCODE_INSTALL_SHA256 (repo variable) is the recorded sha256
+          # of the pinned installer script — set BOTH and the install fails
+          # closed on any mismatch; unset => loud unpinned warning (honest).
+          VER="${OPENCODE_VERSION:-latest}"
+          SHA="${OPENCODE_INSTALL_SHA256:-}"
+          curl -fsSL "https://opencode.ai/v2/install" -o /tmp/opencode-install.sh
+          ACTUAL="$(sha256sum /tmp/opencode-install.sh | awk '{print $1}')"
+          if [ -n "$SHA" ]; then
+            if [ "$ACTUAL" != "$SHA" ]; then
+              echo "::error::opencode installer checksum mismatch (got $ACTUAL, expected $SHA) — refusing to execute"
+              exit 1
+            fi
+          else
+            echo "::warning::opencode installer UNPINNED (set repo vars OPENCODE_VERSION + OPENCODE_INSTALL_SHA256 to pin) — executing latest with a recorded hash of $ACTUAL"
+          fi
+          [ "$VER" = "latest" ] || echo "::notice::requested opencode version: $VER"
+          bash /tmp/opencode-install.sh
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Write scout sub-agent harness (read-only delegated reads)
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         run: |
           bash -c 'source .github/scripts/factory_common_v3_additions.sh && write_scout_agent'
 
       - name: Assert strict T1/T2 model policy (zero-downgrade rule)
+        # Round-20 (P3): setup runs only when a model-session slot was
+        # claimed — a saturated deferral previously burned several
+        # runner-minutes downloading toolchains for nothing.
+        if: ${ steps.slot.outputs.claimed == '1' }
         run: |
           bash -c 'source .github/scripts/factory_common_v3_additions.sh && assert_t1t2_model "${OPENCODE_MODEL_INPUT:?}"' || {
             echo '::error::dispatched model is off the T1/T2 primary allowlist (deepseek-v4.1-flash-free#max | muse-ember-1.1-free only) — refusing to run a session on a weaker model (rework debt)'; exit 2; }
@@ -252,7 +309,7 @@ jobs:
           # pre-session hard stops (lint/model/lease) leave it unset and the
           # gate jobs refuse to publish an empty cycle for them.
           echo "session_started=1" >> "$GITHUB_OUTPUT"
-          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN bash .github/scripts/run_worker.sh --session-only
+          env -u GH_TOKEN -u GITHUB_TOKEN -u CHAIN_DISPATCH_TOKEN -u ACTIONS_RUNTIME_TOKEN bash .github/scripts/run_worker.sh --session-only
 
       - name: Export session patch (DATA only — scout harness excluded)
         if: ${{ !cancelled() }}

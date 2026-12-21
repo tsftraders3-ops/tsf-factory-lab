@@ -42,6 +42,8 @@ just reading code.
 
 | 19 | 50844305211 | **P0=0 P1=3 P2=5 P3=1** | The export-hardening saga continued: the /tmp git-config snapshot was SESSION-WRITABLE (replaceable/deletable — the restore fell open); the export PATH still carried the session-writable HOME bin dirs (a planted git/cp executes with the runner token); the classifier false-failed common trailing-lambda receivers (foo().let {}, arr[0].let {}, foo.bar {}). P2s: manifest package drift adopts the attacker namespace; queue_wait_s/app_verified NaN/bool poison + allow_nan; never-firing crons (0 0 30 2 *) lint green; the orchestrator slot-release ran the telemetry-BRANCH copy of claim_task.sh (stale/missing); src/debug overlays unscanned (the nightly artifact IS the debug APK). P3: jitter_sleep overflow |
 
+| 20 | 50848121972 | **P0=0 P1=2 P2=8 P3=5** | P1s: fold()/append() crashed mid-fold on NaN in ANY field (allow_nan=False + only-3-fields sanitized — the poison sidecar rediscovered every cycle = weeks of red); same-uid patched code reads the step shell's /proc/environ (ACTIONS_RUNTIME_TOKEN survives env -i). P2s: GIT_AUTHOR_DATE-inherited lease timestamps (instant sweep); every claim transport failure collapsed to CLAIM_LOST (a revoked token masquerades as deferral); `===` tokenization split into `==`+`=` (identity comparisons satisfied bindings); `on:`/`"on"` duplicate keys passed lint; dow 7 rejected as dead; bools/negative token_total fabricate metrics; rc-124 main sessions discarded their entries evidence; curl|bash unpinned. P3s: scaffoldState compounds; qualified `com.tsf…` constructions/calls rejected; prune always-logged stale; setup steps ungated; slot-release exit 0 masked transport |
+
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
 round-9 run finished, citing a run id that does not exist. The corrected
@@ -380,6 +382,61 @@ REQUIRED dispatchability + the dead-cron fixture (`0 0 30 2 *` fails, live
 cron shapes pass); real-tree calibration identical before/after (38 genuine
 DemoCatalog debt, 0 bindings/manifest/ownership problems); the live lease
 CAS drill re-run green.
+
+### Round-20 fix chain (both P1s + the P2/P3 batch)
+
+59. **All-field telemetry sanitizer + per-row fold guard (P1-R20)** →
+    enrich() now sanitizes EVERY numeric-looking field (bool → popped;
+    non-finite → popped; numeric → float), token_total must be positive,
+    and fold() wraps each append() in try/except — a poison row that still
+    trips serialization is QUARANTINED with a warning instead of aborting
+    the fold (the sidecar is re-downloaded every cycle otherwise).
+    _safe_float is bool/finite-guarded for the report path.
+60. **ACTIONS_RUNTIME_TOKEN boundary (P1-R20)** → the token joins the
+    session step's `env -u` list (defense-in-depth); the migration guide
+    records the true boundary requirement — same-uid child processes can
+    read the step shell's /proc/<pid>/environ, so the ENGINE must run
+    untrusted Gradle/model code under a different uid or container.
+61. **Lease timestamp pinning (P2-R20)** → commit-tree pins
+    GIT_AUTHOR_DATE/GIT_COMMITTER_DATE to NOW — a caller exporting
+    reproducible-build dates minted year-2000 leases that competitors
+    instantly swept as stale.
+62. **Transport-vs-CAS distinction (P2-R20)** → claim_task.sh probes the
+    origin first: an ls-remote rc that is neither 0 nor 2 = auth/transport/
+    config failure → CLAIM_TRANSPORT rc 2 (never a CLAIM_LOST); both slot
+    steps FAIL on rc-2 instead of misreading it as saturation (a revoked
+    token no longer masquerades as honest deferral forever).
+63. **`===` token + qualified forms (P2/P3-R20)** → `===` joins the token
+    regex AND the comparison-rejection tuple (an identity comparison
+    previously satisfied a construction binding via the split `==`+`=`);
+    fully-qualified `com.tsf.music.Sym(...)` constructions and
+    `com.tsf…Sym.install()` / `Sym?.install()` calls satisfy their
+    bindings (a lowercase dotted PACKAGE CHAIN is a qualifier, not a
+    member-call receiver — single-receiver `x.Sym.install()` still
+    rejects); ScaffoldState/scaffoldState/rememberScaffoldState join the
+    Material3 exemptions.
+64. **Lint hardening (P2-R20)** → the duplicate-key loader normalizes
+    `on:`(True)/`"on"`/`"true"` to one bucket (both spellings in one file
+    = duplicate — GitHub's YAML-1.2 parser drops such workflows); cron dow
+    7 maps to 0 before the dead-cron match (a valid Sunday alias was
+    rejected as dead).
+65. **Evidence and install hardening (P2-R20)** → an rc-124 main session
+    still emits its entries/timeout row before failing the leg (the
+    longest sessions previously lost their throughput evidence); the
+    OpenCode installer is downloaded and CHECKSUM-verified against the repo
+    var OPENCODE_INSTALL_SHA256 when set (fails closed on mismatch, warns
+    loudly while unpinned); prune's stale-integration suffix is tested
+    explicitly (it previously appended on every run); the setup steps are
+    gated on claimed=='1' (deferrals no longer burn toolchain downloads);
+    the telemetry slot-release exits non-zero on transport output.
+
+**Live verification of the round-20 batch (all before the round-21
+submission):** verify_wiring selftests 52/52; telemetry 16/16; claim
+selftest; workflow_lint green on all three drop-in workflows + the
+duplicate-`on` fixture and the dow-7 fixture verified; real-tree
+calibration identical before/after (38 genuine DemoCatalog debt, 0
+bindings/manifest/ownership problems); the live lease CAS drill re-run
+green.
 
 27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
     inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the

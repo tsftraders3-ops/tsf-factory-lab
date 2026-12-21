@@ -71,8 +71,24 @@ def enrich(row: dict) -> dict:
     measurement and diluted the alarm the missing-value exclusion protects."""
     if "model" in row and not isinstance(row.get("model"), str):
         row["model"] = str(row["model"])
+    # Round-20 (P1): EVERY numeric-looking field is sanitized — a NaN in
+    # ANY other field (queue_wait_s, run_id, …) raised ValueError inside
+    # append()'s allow_nan=False mid-fold, and the poison sidecar is
+    # rediscovered every cycle in the last-10-run window (weeks of red).
+    for key in list(row.keys()):
+        v = row[key]
+        if isinstance(v, bool):
+            # round-20 (P2): bools coerce to 1.0/0.0 and fabricate
+            # measurements (token_total:true -> giant per-100k).
+            row.pop(key)
+            continue
+        if isinstance(v, (int, float)):
+            if not math.isfinite(v):
+                row.pop(key)   # NaN/Inf = missing (round-18 rule, all fields)
+                continue
+            row[key] = float(v)
     for key in ("rework_cost_min", "invariant_delta", "token_total"):
-        if key in row:
+        if key in row and not isinstance(row[key], float):
             try:
                 v = float(row[key])
             except (TypeError, ValueError):
@@ -86,6 +102,10 @@ def enrich(row: dict) -> dict:
                 row.pop(key)
                 continue
             row[key] = v
+    # Round-20 (P2): token_total must be positive — zero/negative fabricates
+    # or explodes the derived per-100k.
+    if isinstance(row.get("token_total"), float) and row["token_total"] <= 0:
+        row.pop("token_total")
     delta = row.get("invariant_delta")
     tokens = row.get("token_total")
     if delta is not None and tokens not in (None, 0):
@@ -204,7 +224,16 @@ def fold(dirpath: str, dedup: bool = True) -> int:
                 continue
             if dedup and key in existing_keys:
                 continue  # already folded in a prior cycle
-            append(row)
+            # Round-20 (P1): per-row append guard — a poison row that still
+            # trips append() (an exotic field the sanitizer missed) is
+            # quarantined with a warning instead of aborting the whole fold
+            # (the sidecar is re-downloaded every cycle otherwise).
+            try:
+                append(row)
+            except (ValueError, OverflowError) as exc:
+                print(f"::warning::quarantining unserializable sidecar row: {exc}: {str(row)[:120]}")
+                bad += 1
+                continue
             existing_keys.add(key)
             n += 1
     _fold_bad = bad
@@ -256,15 +285,14 @@ def _finite_number(v):
 
 
 def _safe_float(v, default=None):
-    """Blind-Critic round-9 (P2): per_model_verdict called unguarded
-    float() on rework_cost_min / derived efficiency — a sidecar row with a
-    string value (preserved by enrich when token_total is absent) crashed
-    the report, which hygiene then treated as a regression. Strings and
-    None coerce to the default instead."""
+    # Round-20 (P2): bools are not numbers; non-finite floats are missing.
+    if isinstance(v, bool):
+        return default
     try:
-        return float(v)
+        f = float(v)
     except (TypeError, ValueError):
         return default
+    return f if math.isfinite(f) else default
 
 
 def per_model_verdict(rows: list[dict]) -> list[dict]:

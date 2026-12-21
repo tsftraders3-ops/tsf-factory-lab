@@ -83,13 +83,20 @@ def normalize_triggers(raw):
 
 class NoDuplicateKeyLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
-        seen = set()
+        seen = {}
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=deep)
-            if key in seen:
+            # Round-20 (P2): YAML-1.1 `on:` parses to boolean True and a
+            # quoted "on" parses to the string — the OLD duplicate check
+            # treated them as DISTINCT keys, so a file carrying both passed
+            # the lint while GitHub's YAML-1.2 parser sees duplicate keys
+            # and silently drops the workflow. True and "on"/"on" normalize
+            # to the same bucket.
+            norm = "on" if (key is True or key == "on" or key == "true") else key
+            if norm in seen:
                 raise yaml.constructor.ConstructorError(
-                    None, None, f"duplicate key {key!r}", key_node.start_mark)
-            seen.add(key)
+                    None, None, f"duplicate normalized trigger key {key!r} (collides with {seen[norm]!r})", key_node.start_mark)
+            seen[norm] = key
         return super().construct_mapping(node, deep=deep)
 
 try:
@@ -269,6 +276,11 @@ def _cron_matches_any(cron):
     doms = _expands(dom, 1, 31)
     mons = _expands(mon, 1, 12)
     dows = _expands(dow, 0, 7)
+    # Round-20 (P2): cron dow 7 is a VALID Sunday alias — map 7->0 before
+    # the Python-weekday comparison (py_dow only yields 0-6).
+    if 7 in dows:
+        dows.add(0)
+        dows.discard(7)
     dom_star = dom == "*"
     dow_star = dow == "*"
     import datetime as _dt

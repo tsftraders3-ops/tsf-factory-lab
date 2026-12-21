@@ -228,6 +228,14 @@ additional lanes as QUEUE depth, not as concurrent session count.
   job-level concurrency group was tried in round-16 and REMOVED: it starved
   pending jobs). Keep additional lanes as QUEUE depth, never as concurrent
   sessions.
+- Round-20 boundary note: `env -i`/`env -u` scrubbing CANNOT hide
+  `ACTIONS_RUNTIME_TOKEN` from same-uid child processes that read the step
+  shell's `/proc/<pid>/environ` — the drop-in unsets it in the session env
+  list as defense-in-depth, and the ENGINE should run untrusted
+  Gradle/model code under a DIFFERENT uid (or container) for a true
+  boundary; pin the OpenCode installer with the repo vars
+  `OPENCODE_VERSION` + `OPENCODE_INSTALL_SHA256` (the install fails closed
+  on a checksum mismatch, warns loudly while unpinned).
 - Do not create issues/PRs beyond ≤ 30/hour (secondary content-creation limit
   80/min, 500/h — margin required).
 - Do not merge any change that weakens verification (anti-cheat, invariant

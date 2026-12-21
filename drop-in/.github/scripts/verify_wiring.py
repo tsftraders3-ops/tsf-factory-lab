@@ -64,6 +64,11 @@ FRAGMENTS = ("Demo", "Stub", "Fake", "Scaffold", "Mock", "Dummy",
 #     and the real tree's *_INPUT_PLACEHOLDER hint-copy constants
 #     (UI strings, not stub code) via INPUT_PLACEHOLDER_EXEMPT below.
 IDENTIFIER_EXEMPT = {"Scaffold", "scaffold", "ScaffoldState"}  # round-14: Material3 own types
+# Round-20 (P3): Material3's ScaffoldState + its remember helper — the natural
+# variable forms (scaffoldState, rememberScaffoldState) were flagged as
+# placeholder compounds while the type form was exempt.
+IDENTIFIER_EXEMPT.add("rememberScaffoldState")
+IDENTIFIER_EXEMPT.add("scaffoldState")
 # Round-9 calibration against the REAL tree: the ai feature's hint-copy
 # constants are `INPUT_PLACEHOLDER` (bare) and `*_INPUT_PLACEHOLDER`
 # (prefixed) all-caps constants — UI strings, not stub code. All-caps
@@ -564,13 +569,20 @@ def check_required_bindings(contract: dict, repo_root: str = ".") -> list[str]:
             # binding — lookbehind guards the symbol against a preceding
             # dot/word, and `fun`-declaration candidates are excluded.
             used = False
-            for m3 in re.finditer(rf"\b{sym}\s*\.\w+\s*[\(\{{]", code_no_imports):
+            # Round-20 (P3): qualified invocations — `com.tsf.music.Sym.install()`
+            # and safe calls `Sym?.install()` — previously rejected by the
+            # dot/word lookbehind; a dot preceded by a lowercase dotted
+            # PACKAGE CHAIN is a qualified name, not a member call.
+            for m3 in re.finditer(rf"\b{sym}\s*\??\s*\.\w+\s*[\(\{{]", code_no_imports):
                 prefix = code_no_imports[max(0, m3.start() - 40): m3.start()].rstrip()
                 if not prefix:
                     continue
                 # Round-15 (P2): the PREVIOUS SIGNIFICANT CHARACTER decides —
                 # a dot (member call, even across lines/stripped comments)
                 # or a word char (declaration) rejects.
+                if prefix[-1] == "." and re.search(r"[a-z]\w*\.[a-z]\w*(?:\.[a-z]\w*)*\.$", prefix):
+                    used = True   # qualified package chain (com.tsf.music.Sym.install())
+                    break
                 if prefix[-1] == "." or prefix[-1].isalnum() or prefix[-1] == "_" \
                         or re.search(r"\bfun\s*$", prefix[-12:]):
                     continue  # member call / declaration, not an invocation
@@ -614,8 +626,11 @@ _SCOPE_INTRODUCERS = {"let", "run", "apply", "also", "with",
 # prev-token and `x == TsfStore(kv)` satisfied a construction binding.
 # Compound ASSIGNMENTS (+= -= *= /= %=) are value contexts; COMPARISONS
 # (== != >= <=) and ranges (..) are NOT.
+# Round-20 (P2): '===' is a token — without it 'x === X()' tokenized as
+# '==' + '=' and the trailing '=' satisfied a construction binding on a
+# discarded identity comparison.
 _TOKEN_RE = re.compile(
-    r"==|!=|>=|<=|\+=|-=|\*=|/=|%=|\.\."
+    r"===|==|!=|>=|<=|\+=|-=|\*=|/=|%=|\.\."
     r"|&&|\|\||\?:|->|::|return@\w+"
     r"|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[^\s]"
 )
@@ -829,6 +844,18 @@ def _block_value_context(tokens: list, idx: int) -> int:
     # `?.` safe-call introducer (round-12): `foo?.let { X() }` — resolve
     # through the chain HEAD (identifier, dotted/safe-call suffixes, and
     # call/index results walked backward).
+    # Round-20 (P3): a fully-qualified package chain before the symbol
+    # (`com.tsf.music.TsfStore(kv)`) is a QUALIFIED CONSTRUCTION — the
+    # chain head (all-lowercase dotted segments) resolves like an
+    # identifier; a single uppercase receiver stays a member call.
+    if prev == ".":
+        j = idx - 2
+        segs = 0
+        while j >= 1 and tokens[j].isidentifier() and tokens[j].islower() and tokens[j - 1] == ".":
+            j -= 2
+            segs += 1
+        if segs >= 1 and j >= 0 and tokens[j].isidentifier() and tokens[j].islower():
+            return _block_value_context(tokens, j)
     if prev == "." and idx >= 3 and tokens[idx - 2] == "?":
         return _chain_value_context(tokens, idx - 2)
     # Round-16 (P2): plain `.` receiver scope calls — `val c = foo.let { X() }`
@@ -840,7 +867,7 @@ def _block_value_context(tokens: list, idx: int) -> int:
             and tokens[idx - 2].isidentifier():
         return _chain_value_context(tokens, idx - 1)
     # comparisons / ranges REJECT (round-11): `x == X()` is not a binding.
-    if prev in ("==", "!=", ">=", "<=", ".."):
+    if prev in ("==", "===", "!=", ">=", "<=", ".."):
         return 0
     if prev == "{":
         k = idx - 2

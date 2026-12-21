@@ -239,7 +239,25 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # previously emitted free_limit=0 rows and exited 0. An HONEST free-limit
     # exit (parsed free_limited=1) is evidence, not a failure.
     FLCHK="$(field "$MCHK" "1 if d.get('free_limited') else 0")"; FLCHK="${FLCHK:-0}"
+    # Round-20 (P2): a TURN_TIMEOUT kill (rc=124) still emits the entries
+    # row BEFORE failing the leg — the longest sessions previously lost
+    # their throughput evidence at exactly the boundary the evidence is
+    # about (pool probes already treat rc=124-with-work as survived-cap).
     if [ "$PFCHK" = "1" ] || [ "$RC" = "124" ] || { [ "$RC" -ne 0 ] && [ "$FLCHK" != "1" ]; }; then
+      if [ "$RC" = "124" ] && [ "$PFCHK" != "1" ]; then
+        ENTRIES_T="$(python3 - <<'PYX'
+import re
+try:
+    done = set(re.findall(r'^done (M0[0-7][0-9])$', open('bench/worklog/PROGRESS.md').read(), re.M))
+    digest = open('bench/worklog/digest.md').read()
+    sections = set(re.findall(r'^#+ .*?(M0[0-7][0-9])', digest, re.M))
+    print(len(done & sections))
+except Exception:
+    print(0)
+PYX
+)"
+        emit session timeout_with_work ""entries":${ENTRIES_T:-0},"rc":$RC,"free_limit":${FLCHK:-0},"wall_s":$(( S_T1 - S_T0 ))"
+      fi
       echo "SESSION_FAILED variant=$VARIANT rc=$RC parse_failed=$PFCHK free_limited=$FLCHK — evidence row emitted above; failing the leg"
       exit 1
     fi
