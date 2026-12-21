@@ -71,24 +71,21 @@ concurrency:
 
 jobs:
   session:
-    # Round-16 (P1-5): a repository-wide MODEL-SESSION concurrency group —
-    # per-lane groups serialize only same-lane runs and the orchestrator has
-    # its own, so the 01:13 audio + 01:23 orchestrator + 02:37 ui-core crons
-    # could stack THREE concurrent real sessions, violating the guide's
-    # ≤2-concurrent-sessions envelope (E4c evidence) while factory_common
-    # defaults to 16. One shared group across BOTH session jobs (worker
-    # `session` + orchestrator `merge`) caps concurrent model sessions at 1
-    # — the evidenced-safe floor; overlapping crons queue and run in order
-    # (a queued session starts after the running one's ≤165-min window; a
-    # queue-overflow cancellation defers honestly to the next cron).
-    concurrency:
-      group: opencode-model-session
-      cancel-in-progress: false
+    # Round-17 (P2): the round-16 SHARED job-level concurrency group starves
+    # pending jobs (GitHub cancels the pending job when a new one enters a
+    # full group — a sustained worker stream could starve the every-2h
+    # orchestrator merge indefinitely). Removed: the per-lane workflow-level
+    # group (above) serializes same-lane runs; the cross-workflow ≤2 MODEL-
+    # SESSION envelope is now enforced by TWO SLOT LEASES claimed before the
+    # session step and released in publish/cleanup (see the slot-claim step).
     runs-on: ubuntu-latest
     timeout-minutes: 165
     outputs:
       base_sha: ${{ steps.base.outputs.base_sha }}
       role_id: ${{ steps.resolve.outputs.role }}
+      # Round-17 (P2): which model-session SLOT this run claimed — released
+      # by publish (green) or lease-cleanup (any other outcome).
+      slot: ${{ steps.slot.outputs.slot }}
       # Round-11 (P2): hard-stop failures BEFORE the session (model off
       # allowlist, lease lost, unmapped schedule) still exported a pristine
       # tree patch on !cancelled and published an empty/default-lane cycle.
@@ -105,6 +102,40 @@ jobs:
       - name: Record the immutable checkout SHA (BEFORE the untrusted session runs)
         id: base
         run: echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Snapshot the pristine git config (BEFORE the untrusted session)
+        # Round-17 (P1): the session can write .git/config (the commit-early
+        # prompt needs it writable) — planted clean-filter/fsmonitor/textconv
+        # drivers would EXECUTE during the export step's git add/diff with
+        # the runner's env. The export step restores this snapshot.
+        run: cp .git/config /tmp/git-config-pristine
+
+      - name: Claim a model-session slot (cross-workflow ≤2 envelope)
+        # Round-17 (P2): two SLOT leases are the concurrency envelope —
+        # claimed BEFORE the lane lease (a no-slot deferral claims nothing
+        # at all); released by publish (success) or lease-cleanup (any
+        # other outcome). Honest deferral when both slots are held: the
+        # session step is skipped via the claimed output, exit green, next
+        # cron retries.
+        id: slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
+          unset AUTH
+          for slot in model-session-A model-session-B; do
+            if bash .github/scripts/claim_task.sh claim "$slot"; then
+              echo "slot=$slot" >> "$GITHUB_OUTPUT"
+              echo "claimed=1" >> "$GITHUB_OUTPUT"
+              echo "MODEL_SESSION_SLOT=$slot" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          if [ "${MODEL_SESSION_SLOT:-}" = "" ]; then
+            echo "claimed=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::model-session slots saturated (2/2 in flight) — deferring this cycle honestly to the next cron window"
+          fi
 
       - name: Resolve lane from dispatch input or schedule (fail-closed mapping)
         id: resolve
@@ -194,6 +225,9 @@ jobs:
 
       - name: Run Gen-3.5 lane worker session (NO credentials in the model env)
         id: session
+        # Round-17 (P2): no slot claimed (saturated envelope) → skip the
+        # session honestly; nothing was leased, nothing is published.
+        if: ${{ steps.slot.outputs.claimed == '1' }}
         # Engine contract: run_worker.sh --session-only runs the OpenCode
         # session on the claimed lane and leaves the working tree. It must
         # scrub any inherited *_TOKEN/GH_* env before spawning opencode.
@@ -226,9 +260,29 @@ jobs:
           # WORKFLOW infrastructure, not worker output — it is unstaged so
           # it can never ride inside the published patch (model edits to its
           # agent/permissions frontmatter would be a trusted-surface rider).
-          git add -A
-          git reset -q -- .opencode 2>/dev/null || true
-          git diff --cached --binary "${{ steps.base.outputs.base_sha }}" > /tmp/session-patch.patch
+          #
+          # Round-17 (P1): the session could write .git/config and plant
+          # clean-filter/fsmonitor/textconv drivers that git add/diff would
+          # EXECUTE here, with the runner's ACTIONS_RUNTIME_TOKEN in env —
+          # and GITHUB_ENV/GITHUB_PATH poisoning survives into the upload
+          # step. Hardened: restore the pre-session config snapshot, truncate
+          # the runner env files, strip GIT_*/LD_* overrides, and run git
+          # with fsmonitor/attributes/textconv/ext-diff disabled.
+          cp /tmp/git-config-pristine .git/config 2>/dev/null \
+            || echo "::warning::git config snapshot missing — continuing on the (possibly tampered) config"
+          : > "${GITHUB_ENV}" 2>/dev/null || true
+          : > "${GITHUB_PATH}" 2>/dev/null || true
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_DIR \
+                GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+                GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES \
+                LD_PRELOAD LD_LIBRARY_PATH 2>/dev/null || true
+          GIT_BIN="$(command -v git)"
+          G=("$GIT_BIN" -c core.fsmonitor=false -c core.attributesFile=/dev/null)
+          "${G[@]}" add -A
+          "${G[@]}" reset -q -- .opencode 2>/dev/null || true
+          "$GIT_BIN" -c core.fsmonitor=false -c core.attributesFile=/dev/null \
+            --no-ext-diff --no-textconv diff --cached --binary "${{ steps.base.outputs.base_sha }}" \
+            > /tmp/session-patch.patch
           echo "session patch: $(wc -l < /tmp/session-patch.patch) lines (scout harness excluded)"
 
       - name: Upload session patch + telemetry sidecar
@@ -317,6 +371,10 @@ jobs:
           # auto-imported by the interpreter itself.
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          # Round-17 (P2): a top-level SYMLINK (git mode 120000, e.g. yaml ->
+          # a/b with a/b/__init__.py also added) shadows a module like the
+          # file forms — git diff --raw exposes the link mode.
+          SHADOW_LINK="$(git diff --cached --raw "${BASE_SHA:?}" 2>/dev/null | awk '$2 ~ /^120000$/ && $NF !~ /\// {print $NF}' || true)"
           # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
           # FileFinder prefers them over source modules; the --binary patch
           # format can carry them.
@@ -325,9 +383,9 @@ jobs:
           # single-file forms (for any later non-isolated python invocation).
           SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ] || [ -n "$SHADOW_LINK" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
-            printf '%s\n%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_PKG" "$SHADOW_AUTO"
+            printf '%s\n%s\n%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_PKG" "$SHADOW_AUTO" "$SHADOW_LINK"
             exit 1
           fi
 
@@ -424,6 +482,10 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
+          # Round-17 (P2): a top-level SYMLINK (git mode 120000, e.g. yaml ->
+          # a/b with a/b/__init__.py also added) shadows a module like the
+          # file forms — git diff --raw exposes the link mode.
+          SHADOW_LINK="$(git diff --cached --raw "${BASE_SHA:?}" 2>/dev/null | awk '$2 ~ /^120000$/ && $NF !~ /\// {print $NF}' || true)"
           # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
           # FileFinder prefers them over source modules; the --binary patch
           # format can carry them.
@@ -432,7 +494,7 @@ jobs:
           # single-file forms (for any later non-isolated python invocation).
           SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.(py|so|pyd|pyc))($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ] || [ -n "$SHADOW_LINK" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
             exit 1
           fi
@@ -453,6 +515,22 @@ jobs:
           # Gradle execution of patch-controlled code in THIS tokened step.
           # Round-10 (P0): the engine script runs from the PRISTINE snapshot.
           bash /tmp/pristine-github/scripts/run_worker.sh --publish-only
+
+      - name: Release the model-session slot (green cycle)
+        # Round-17 (P2): the slot lease freed as soon as the cycle is green —
+        # the next overlapping cron can claim it without riding the TTL.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SESSION_SLOT: ${{ needs.session.outputs.slot }}
+        run: |
+          if [ -z "${SESSION_SLOT:-}" ]; then
+            echo "no slot claimed this run (deferral) — nothing to release"
+            exit 0
+          fi
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$AUTH"
+          unset AUTH
+          bash .github/scripts/claim_task.sh release "${SESSION_SLOT}"
 
       - name: Upload worker telemetry sidecar + logs (run-attempt-suffixed)
         if: always()
@@ -482,7 +560,12 @@ jobs:
     # run that never claimed (checkout/resolve failures) merely gets a
     # REFUSED (masked, `|| true`) release of someone else's live lease.
     needs: [session, gate, publish]
-    if: ${{ always() && !cancelled() && (needs.session.result == 'failure' || needs.gate.result == 'failure' || needs.publish.result == 'failure') }}
+    # Round-17 (P2): widened — the model-session SLOT (and the lane lease)
+    # must be freed on ANY non-green outcome: session/gate/publish failures,
+    # skipped publishes (no-slot deferrals still claim the lane lease), and
+    # cancelled runs (a cancelled session otherwise rides the slot for the
+    # 220-min TTL). Publish-success runs release the slot themselves.
+    if: ${{ always() && needs.publish.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -492,14 +575,39 @@ jobs:
           ref: native-kotlin-compose
           fetch-depth: 0
           persist-credentials: false
-      - name: Release the orphaned lane lease (ownership-checked)
+      - name: Release the orphaned lane lease + model-session slot (ownership-checked)
         env:
           GH_TOKEN: ${{ github.token }}
           ROLE_ID: ${{ needs.session.outputs.role_id }}
+          SESSION_SLOT: ${{ needs.session.outputs.slot }}
         run: |
+          set -uo pipefail   # NOT -e: a refused release must not abort the other
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
           export GIT_CONFIG_VALUE_0="${AUTH}"
           unset AUTH
-          bash .github/scripts/claim_task.sh release "lane-${ROLE_ID}" || true
+          release_tolerant() {  # release_tolerant <task-id>
+            local task="$1" out
+            out="$(bash .github/scripts/claim_task.sh release "$task" 2>&1)"
+            # Round-17 (P3): tolerate only already-gone / owned-by-another /
+            # fail-closed-unreadable outcomes (the TTL sweep is their recovery);
+            # transport failures and unrecognized outcomes FAIL the cleanup —
+            # the old `|| true` masked them identically and the lane lease
+            # silently rode the TTL.
+            if printf '%s' "$out" | grep -qE 'RELEASED|already gone|owned by run|owner unparseable|SHA unreadable'; then
+              printf '%s\n' "$out"; return 0
+            fi
+            if printf '%s' "$out" | grep -qE 'transport failure|fetch failed'; then
+              echo "::error::release of $task failed on TRANSPORT: $out"; return 1
+            fi
+            echo "::warning::release of $task unrecognized outcome — failing: $out"; return 1
+          }
+          rc=0
+          if [ -n "${ROLE_ID:-}" ]; then
+            release_tolerant "lane-${ROLE_ID}" || rc=1
+          fi
+          if [ -n "${SESSION_SLOT:-}" ]; then
+            release_tolerant "${SESSION_SLOT}" || rc=1
+          fi
+          exit $rc

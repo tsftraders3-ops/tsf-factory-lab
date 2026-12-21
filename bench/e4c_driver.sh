@@ -85,8 +85,13 @@ field() { # field <metrics-json> <pyexpr-on-d> -> value
 }
 
 write_scout() { # write_scout <model>
-  mkdir -p .opencode/agent
-  cat > .opencode/agent/scout.md <<EOF
+  # Round-17 (P3): the write is checked end-to-end — temp file + rename,
+  # with a size assert. An unwritable dir or a failed heredoc previously
+  # echoed success unconditionally (the session ran with NO scout while the
+  # bench step stayed green).
+  mkdir -p .opencode/agent || { echo "FATAL scout dir creation failed" >&2; return 1; }
+  local tmp; tmp="$(mktemp)"
+  cat > "$tmp" <<EOF
 ---
 description: Read-only scout for parallel bulk file reads, symbol mapping, and test-output verification. Delegated bulk reading saves the primary agent's context budget.
 mode: subagent
@@ -104,6 +109,9 @@ permissions:
 ---
 You are a read-only scout. You receive a list of file paths, read them, and return a compact factual digest per file (key numbers, names, and the exact lines that matter). You never edit files. You never run commands. You report facts only, no opinions.
 EOF
+  if [ ! -s "$tmp" ] || ! mv "$tmp" .opencode/agent/scout.md; then
+    echo "FATAL scout harness write failed" >&2; rm -f "$tmp"; return 1
+  fi
   echo "scout agent written for $1"
 }
 
@@ -273,12 +281,10 @@ if [ "$VARIANT" = "pool" ]; then
     FL=1  # the primary pool's death IS the preflight's free-limit
     echo "POOL: entering probes after PRE-EXHAUSTION (primary=$MODEL dead at start)"
   else
+    # Round-17 (P2): the unreachable parse_failed branch is REMOVED — the
+    # main-session guard above already fails the leg on parse_failed/rc!=0
+    # before the pool block ever runs (dead code since round-16).
     M="$(parse_session "$DIR/session.jsonl")"
-    PF="$(field "$M" "1 if d.get('parse_failed') else 0")"; PF="${PF:-0}"
-    if [ "$PF" = "1" ]; then
-      echo "POOL: primary session metrics UNPARSEABLE (parse_failed) — the death cause is unknown; still probing the switch pool (recorded as parse_failed)"
-      emit pool parse_failed "\"primary\":\"$MODEL\""
-    fi
     FL="$(field "$M" "1 if d.get('free_limited') else 0")"; FL="${FL:-0}"
   fi
   if [ "$FL" = "1" ]; then
@@ -307,12 +313,29 @@ if [ "$VARIANT" = "pool" ]; then
     # > 0 — CLI/model failure after the first event) is ALSO a failed leg —
     # the main-session guard above already applied this rule; a probe must
     # not manufacture pool-independence evidence from a crash.
+    # Round-17 (P2): classify by WORK EVIDENCE, not rc alone — a probe still
+    # working at the 300s cap (rc=124) with real events/tools is
+    # 'survived-to-cap' = the pool is ALIVE for that model (evidence row,
+    # green leg); rc=0 with NO meaningful work is inconclusive (fail).
     SPF="$(field "$SM" "1 if d.get('parse_failed') else 0")"; SPF="${SPF:-0}"
     SEV="$(field "$SM" "d.get('events',0)")"; SEV="${SEV:-0}"
     SFL="$(field "$SM" "1 if d.get('free_limited') else 0")"; SFL="${SFL:-0}"
-    if [ "$SPF" = "1" ] || [ "$SRC" = "124" ] || [ "$SEV" = "0" ] || { [ "$SRC" -ne 0 ] && [ "$SFL" != "1" ]; }; then
+    STOOLS="$(field "$SM" "d.get('tool_calls',0)")"; STOOLS="${STOOLS:-0}"
+    WORK=0; { [ "$SEV" -ge 3 ] || [ "$STOOLS" -ge 2 ]; } && WORK=1
+    if [ "$SPF" = "1" ] || [ "$SEV" = "0" ]; then
       emit pool switch_probe_failed "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"parse_failed\":$SPF,\"events\":$SEV,\"free_limit\":$SFL"
       echo "POOL-B FAILED switch probe rc=$SRC parse_failed=$SPF events=$SEV free_limit=$SFL — failing the leg"
+      exit 1
+    elif [ "$SRC" = "124" ] && [ "$WORK" = "1" ] && [ "$SFL" != "1" ]; then
+      emit pool switch_survived_cap "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"events\":$SEV,\"tool_calls\":$STOOLS,\"free_limit\":$SFL,\"turn_s\":$(( S1 - S0 ))"
+      echo "POOL-B switch probe SURVIVED the 300s cap (rc=124, ${SEV} events, ${STOOLS} tool calls, free_limit=$SFL) — pool ALIVE for $SWITCH_MODEL"
+    elif [ "$SRC" -ne 0 ] && [ "$SFL" != "1" ]; then
+      emit pool switch_probe_failed "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"parse_failed\":$SPF,\"events\":$SEV,\"free_limit\":$SFL"
+      echo "POOL-B FAILED switch probe rc=$SRC parse_failed=$SPF events=$SEV free_limit=$SFL — failing the leg"
+      exit 1
+    elif [ "$WORK" = "0" ]; then
+      emit pool switch_probe_inconclusive "\"switch_model\":\"$SWITCH_MODEL\",\"rc\":$SRC,\"events\":$SEV,\"tool_calls\":$STOOLS,\"free_limit\":$SFL"
+      echo "POOL-B INCONCLUSIVE switch probe rc=$SRC events=$SEV tool_calls=$STOOLS — negligible work evidence, failing the leg"
       exit 1
     fi
     STIN="$(field "$SM" "(d.get('tokens') or {}).get('input',0)")"; STIN="${STIN:-0}"
@@ -337,12 +360,28 @@ if [ "$VARIANT" = "pool" ]; then
     CM="$(parse_session "$DIR/probe-ctrl.jsonl")"
     # Round-15 (P1): same parse/timeout guard for the control probe.
     # Round-16 (P2): same crashed-probe rule as the switch probe.
+    # Round-17 (P2): same WORK-EVIDENCE classification — rc=124 with real
+    # events = survived-to-cap (pool ALIVE evidence); negligible work =
+    # inconclusive (fail).
     CPF="$(field "$CM" "1 if d.get('parse_failed') else 0")"; CPF="${CPF:-0}"
     CEV="$(field "$CM" "d.get('events',0)")"; CEV="${CEV:-0}"
     CFL="$(field "$CM" "1 if d.get('free_limited') else 0")"; CFL="${CFL:-0}"
-    if [ "$CPF" = "1" ] || [ "$CRC" = "124" ] || [ "$CEV" = "0" ] || { [ "$CRC" -ne 0 ] && [ "$CFL" != "1" ]; }; then
+    CTOOLS="$(field "$CM" "d.get('tool_calls',0)")"; CTOOLS="${CTOOLS:-0}"
+    CWORK=0; { [ "$CEV" -ge 3 ] || [ "$CTOOLS" -ge 2 ]; } && CWORK=1
+    if [ "$CPF" = "1" ] || [ "$CEV" = "0" ]; then
       emit pool control_probe_failed "\"model\":\"$MODEL\",\"rc\":$CRC,\"parse_failed\":$CPF,\"events\":$CEV,\"free_limit\":$CFL"
       echo "POOL-C FAILED control probe rc=$CRC parse_failed=$CPF events=$CEV free_limit=$CFL — failing the leg"
+      exit 1
+    elif [ "$CRC" = "124" ] && [ "$CWORK" = "1" ] && [ "$CFL" != "1" ]; then
+      emit pool control_survived_cap "\"model\":\"$MODEL\",\"rc\":$CRC,\"events\":$CEV,\"tool_calls\":$CTOOLS,\"free_limit\":$CFL,\"turn_s\":$(( C1 - C0 ))"
+      echo "POOL-C control probe SURVIVED the 300s cap (rc=124, ${CEV} events, free_limit=$CFL) — pool ALIVE for $MODEL (unexpected for a dead pool — evidence recorded)"
+    elif [ "$CRC" -ne 0 ] && [ "$CFL" != "1" ]; then
+      emit pool control_probe_failed "\"model\":\"$MODEL\",\"rc\":$CRC,\"parse_failed\":$CPF,\"events\":$CEV,\"free_limit\":$CFL"
+      echo "POOL-C FAILED control probe rc=$CRC parse_failed=$CPF events=$CEV free_limit=$CFL — failing the leg"
+      exit 1
+    elif [ "$CWORK" = "0" ]; then
+      emit pool control_probe_inconclusive "\"model\":\"$MODEL\",\"rc\":$CRC,\"events\":$CEV,\"tool_calls\":$CTOOLS,\"free_limit\":$CFL"
+      echo "POOL-C INCONCLUSIVE control probe rc=$CRC events=$CEV tool_calls=$CTOOLS — negligible work evidence, failing the leg"
       exit 1
     fi
     CTIN="$(field "$CM" "(d.get('tokens') or {}).get('input',0)")"; CTIN="${CTIN:-0}"

@@ -208,7 +208,15 @@ do_claim() {
   if git push origin --force-with-lease="$(lease_ref "$task"):" "$lease_commit:$(lease_ref "$task")" >/dev/null 2>&1; then
     # Round-10 (P1): surface the per-claim nonce so a LOCAL caller can later
     # authorize its own release (LEASE_NONCE); CI callers use the run-id path.
-    echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local} nonce ${NONCE})"
+    # Round-17 (P3): the nonce is printed ONLY for local callers — in CI it
+    # would land in the persistent workflow log, contradicting the
+    # sha256(nonce)-in-lease design (a log reader with later push rights
+    # could release a live local lease). CI prints a masked confirmation.
+    if [ -z "${GITHUB_RUN_ID:-}" ]; then
+      echo "CLAIMED factory/leases/$task (run local nonce ${NONCE})"
+    else
+      echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID}) [nonce masked — available to the claiming process only]"
+    fi
     return 0
   fi
   echo "CLAIM_LOST factory/leases/$task (concurrent winner)"

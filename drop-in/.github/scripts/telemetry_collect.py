@@ -256,6 +256,12 @@ def per_model_verdict(rows: list[dict]) -> list[dict]:
         out.append({
             "model": model,
             "runs": len(mrows),
+            # Round-17 (P3): the efficiency SAMPLE count is tracked explicitly —
+            # `runs` counts every row (orchestrator/legacy included) while
+            # invariants_per_100k_mean averages only eff-carrying rows, so the
+            # qualification alarm's >=3 gate must use the SAMPLE count, not
+            # the inflated run count.
+            "eff_samples": len(effs),
             "rework_p50_min": statistics.median(rework) if rework else 0.0,
             "invariants_per_100k_mean": statistics.fmean(effs) if effs else None,
         })
@@ -340,13 +346,14 @@ def report(days: int = 7) -> int:
         alarms.append(
             f"rework_cost_p50 {statistics.median(reworks):.0f}m > {ALARMS['rework_cost_p50_min']}m")
     for v in verdicts:
-        if (v["runs"] >= ALARMS["min_runs_per_model_verdict"]
+        if (v.get("eff_samples", 0) >= ALARMS["min_runs_per_model_verdict"]
                 and v["invariants_per_100k_mean"] is not None
                 and v["invariants_per_100k_mean"] < ALARMS["min_invariant_per_100k"]):
             alarms.append(
                 f"model {v['model']} invariants_per_100k="
                 f"{v['invariants_per_100k_mean']:.2f} < {ALARMS['min_invariant_per_100k']} "
-                "(qualification regression — investigate before more dispatches)")
+                f"({v.get('eff_samples', 0)} efficiency samples — "
+                "qualification regression — investigate before more dispatches)")
     if alarms:
         print("REGRESSION ALARMS:")
         for a in alarms:

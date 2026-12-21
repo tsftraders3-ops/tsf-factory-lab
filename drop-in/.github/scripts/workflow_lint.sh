@@ -185,13 +185,40 @@ for cron in schedules:
                 print(f"LINT-FAIL {path}: cron '{cron}' field {idx + 1} out of range ({lo}-{hi}): '{part}'")
                 sys.exit(1)
 # runs-on must be non-empty; every step must have run or uses
+# Round-17 (P2): the checks were PRESENCE-only — `uses: ""`, `uses: 123`,
+# `run: 42`, `runs-on: [""]` all linted green while the valid GitHub form
+# `runs-on: {group: ..., labels: [...]}` was REJECTED (a silently dead
+# workflow passes, or a valid one stalls the factory at the lint).
+def _valid_runs_on(ro):
+    if isinstance(ro, str):
+        return bool(ro.strip())
+    if isinstance(ro, list):
+        return bool(ro) and all(isinstance(t, str) and t.strip() for t in ro)
+    if isinstance(ro, dict):
+        g = ro.get("group")
+        labels = ro.get("labels", [])
+        return (isinstance(g, str) and bool(g.strip())) and (
+            labels is None
+            or (isinstance(labels, list)
+                and all(isinstance(t, str) and t.strip() for t in labels)))
+    return False
 for name, job in jobs.items():
     runs_on = job.get("runs-on")
-    if "uses" not in job and (not runs_on or not isinstance(runs_on, (str, list)) or (isinstance(runs_on, list) and not runs_on)):
-        print(f"LINT-FAIL {path}: job '{name}' has empty/invalid runs-on")
+    if "uses" not in job and not _valid_runs_on(runs_on):
+        print(f"LINT-FAIL {path}: job '{name}' has empty/invalid runs-on (string, list of non-empty strings, or {{group, labels}})")
         sys.exit(1)
     for st in job.get("steps", []) or []:
-        if not isinstance(st, dict) or not (st.get("run") or st.get("uses")):
+        r, u = st.get("run"), st.get("uses")
+        if not isinstance(st, dict):
+            print(f"LINT-FAIL {path}: job '{name}' has a step without run/uses")
+            sys.exit(1)
+        if r is not None and not (isinstance(r, str) and r.strip()):
+            print(f"LINT-FAIL {path}: job '{name}' step run must be a non-empty string (got {r!r})")
+            sys.exit(1)
+        if u is not None and not (isinstance(u, str) and u.strip()):
+            print(f"LINT-FAIL {path}: job '{name}' step uses must be a non-empty string (got {u!r})")
+            sys.exit(1)
+        if r is None and u is None:
             print(f"LINT-FAIL {path}: job '{name}' has a step without run/uses")
             sys.exit(1)
 print(f"LINT-OK {path}: triggers={sorted(triggers) if isinstance(triggers, dict) else triggers} jobs={len(jobs)} crons={len(schedules)}")

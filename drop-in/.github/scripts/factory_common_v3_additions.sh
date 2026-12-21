@@ -121,7 +121,11 @@ PY
   for which in scout scout-fallback; do
     local m="$model"
     [ "$which" = "scout-fallback" ] && m="$fallback"
-    cat > "$scout_dir/$which.md" <<EOF
+    # Round-17 (P3): write via TEMP + RENAME — a partial write or a stale
+    # pre-existing file satisfied the round-16 [ -s ] check; the rename is
+    # atomic so the harness file is either complete or absent.
+    local _tmp; _tmp="$(mktemp)"
+    cat > "$_tmp" <<EOF
 ---
 description: Read-only scout for parallel bulk file reads, symbol mapping, and test-output verification. Delegated bulk reading saves the primary agent's context budget for real engineering.
 mode: subagent
@@ -142,8 +146,9 @@ return a compact factual digest per file (key numbers, names, and the exact
 lines that matter). You never edit files. You never run commands. You report
 facts only, no opinions.
 EOF
-    if [ ! -s "$scout_dir/$which.md" ]; then
+    if [ ! -s "$_tmp" ] || ! mv "$_tmp" "$scout_dir/$which.md"; then
       echo "::error::scout harness write FAILED: $scout_dir/$which.md" >&2
+      rm -f "$_tmp"
       return 1
     fi
   done

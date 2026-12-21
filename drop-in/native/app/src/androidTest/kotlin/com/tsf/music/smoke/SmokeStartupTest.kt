@@ -97,16 +97,36 @@ class SmokeStartupTest {
         // graph must be non-null: a null-provider graph fails HERE.
         // Round-12 (P2): a reflective-access FAILURE on a field counts as a
         // hollow field (the runCatching previously swallowed it silently),
+        // Round-17 (P2): the walk covers the SUPERCLASS CHAIN — fields
+        // declared on supertypes were never checked, so a graph whose
+        // providers live in a base class passed hollow. Each field's RUNTIME
+        // class is also asserted concrete (non-interface, non-abstract):
+        // a stub/no-op implementation class satisfies null-checks but not
+        // concreteness.
 
         val hollow = mutableListOf<String>()
-        for (f in g!!.javaClass.declaredFields) {
-            runCatching {
-                f.isAccessible = true
-                if (f.get(g) == null) hollow.add(f.name)
-            }.onFailure { hollow.add("${f.name} (reflective access failed: ${it.javaClass.simpleName})") }
+        var k: Class<*>? = g!!.javaClass
+        val seen = mutableSetOf<String>()
+        while (k != null) {
+            for (f in k.declaredFields) {
+                if (!seen.add("${k.name}.${f.name}")) continue
+                runCatching {
+                    f.isAccessible = true
+                    val v = f.get(g)
+                    if (v == null) {
+                        hollow.add("${f.name} (null)")
+                    } else {
+                        val vc = v.javaClass
+                        if (vc.isInterface || java.lang.reflect.Modifier.isAbstract(vc.modifiers)) {
+                            hollow.add("${f.name} (${vc.name} is not a concrete provider class)")
+                        }
+                    }
+                }.onFailure { hollow.add("${f.name} (reflective access failed: ${it.javaClass.simpleName})") }
+            }
+            k = k.superclass
         }
         assertTrue(
-            "TsfAudioGraph fields must not be null/inaccessible (hollow graph: ${hollow.joinToString()})",
+            "TsfAudioGraph fields must be non-null CONCRETE implementations (hollow graph: ${hollow.joinToString()})",
             hollow.isEmpty(),
         )
     }

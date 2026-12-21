@@ -29,7 +29,8 @@ class *unfindable*, not merely fixed.
   provider is constructed but never connected? Which file matches `*Demo*`,
   `*Stub*`, `*Fake*`, `*Scaffold*` that the contract should have caught?
 - File issues with reproduction certainty (file:line, expected vs actual, the
-  TS v5.3.0 source behavior violated).
+  violated Kotlin/Android/Media3 contract behavior — the production source of
+  truth is the NATIVE tree, never the legacy React Native app).
 - Never modify anything: your worktree is chmod a-w and pushurl=/dev/null.
 - androidTest smoke results are your ground truth for runtime claims; if the
   smoke suite is red or absent, say so — never infer runtime health from unit

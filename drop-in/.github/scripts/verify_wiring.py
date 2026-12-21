@@ -372,6 +372,16 @@ def scan_identifier_tokens(code: str):
             if bare.endswith(f) and len(bare) > len(f) + 2:
                 yield m.start(), tok
                 break
+            # Round-17 (P3): INTERIOR fragment on a run-on single-segment
+            # compound (myfakeplayer, playerfakeinstance, getdemoplayer) —
+            # the edge tests alone missed these while the CamelCase forms
+            # flagged. Long-compound guard (>= len(f)+5 chars around the
+            # fragment) keeps ordinary English words (fakery, demographic)
+            # outside the trip range; ordinary-stem exemption above still
+            # applies first.
+            if len(bare) >= len(f) + 5 and f in bare:
+                yield m.start(), tok
+                break
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> dict:
@@ -745,6 +755,40 @@ def _block_value_context(tokens: list, idx: int) -> int:
         # (the return@ token was accepted unconditionally). Find the
         # enclosing block opener and evaluate ITS context.
         return _enclosing_block_context(tokens, idx - 1)
+    if prev == ";":
+        # Round-17 (P2): a construction AFTER a prior statement inside a
+        # value block — `by lazy { init(); X() }` — inherits the ENCLOSING
+        # block's context; it was blanket-rejected. A statement in a
+        # fun/if BLOCK resolves 0 through the same recursion.
+        return _enclosing_block_context(tokens, idx - 1)
+    if prev == "}":
+        # Round-17 (P2): a `}`-ended prior block — the try-block of a
+        # try/catch expression reached via the catch recursion
+        # (`val b = try { x } catch (e) { X() }`). Resolve the matching
+        # opener (walk from BEHIND the closing brace — the first `{` at
+        # depth 0 walking backward IS this block's opener), then the
+        # INTRODUCER: try/catch/finally constructs take the token before
+        # the construct (the try-expression's own context); a lambda/brace
+        # introducer takes case-A style.
+        depth = 0
+        k = idx - 2
+        while k >= 0:
+            t = tokens[k]
+            if t == "}":
+                depth += 1
+            elif t == "{":
+                if depth == 0:
+                    break
+                depth -= 1
+            k -= 1
+        if k < 0:
+            return 0
+        intro = tokens[k - 1] if k >= 1 else ""
+        if intro in ("try", "catch", "finally", "if", "when"):
+            return _block_value_context(tokens, k - 1)
+        if intro and (intro.isidentifier() or intro in _VALUE_CONTEXT_PREV):
+            return _block_value_context(tokens, k - 1)
+        return _enclosing_block_context(tokens, k + 1)
     if prev in _VALUE_CONTEXT_PREV:
         return 1
     if prev.startswith("return@"):
@@ -1899,6 +1943,43 @@ class SelfTest(unittest.TestCase):
         self.assertIn("demo", code)
         self.assertIn("count", code)
         self.assertNotIn("democount", code)
+
+    # ---------- round-17 regressions ----------
+
+    def test_statement_continuation_and_catch_arms(self):
+        # Round-17 (P2): constructions after a prior statement in a value
+        # block and inside catch arms inherit the block/expression context.
+        import tempfile
+        CASES = [
+            ("val a by lazy { init(); TsfStore(kv) }", True, "lazy block with prior statement"),
+            ("val b = try { x } catch (e) { TsfStore(kv) }", True, "catch arm"),
+            ("fun f() { init(); TsfStore(kv) }", False, "function-body statement"),
+            ("fun f() { try { x } catch (e) { TsfStore(kv) } }", False, "discarded try/catch statement"),
+        ]
+        for code, expect, label in CASES:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "C.kt"
+                target.write_text(code + "\n", encoding="utf-8")
+                contract = {"required_bindings": [
+                    {"file": str(target), "symbol": "TsfStore", "usage": "construction"}]}
+                problems = check_required_bindings(contract, repo_root=str(Path(td)))
+                got = (len(problems) == 0)
+                self.assertEqual(got, expect, f"{label}: expected {expect}, got {'pass' if got else 'fail'} (code: {code!r})")
+
+    def test_interior_fragment_runon_compounds_flagged(self):
+        # Round-17 (P3): run-on single-segment compounds with an INTERIOR
+        # fragment (myfakeplayer) are flagged; short ordinary English words
+        # stay under the prefix/suffix design rules of round-11 (fakery is
+        # ordinary-stem-exempt).
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "A.kt").write_text(
+                "val myfakeplayer = 1\nval playerfakeinstance = 2\n", encoding="utf-8")
+            vs = scan_violations(str(root), {"forbidden_symbols": [], "forbidden_patterns": [], "allow_paths": []})
+            hits = {v["snippet"] for v in vs if v["rule"].startswith("FORBIDDEN_IDENTIFIER")}
+            self.assertIn("myfakeplayer", hits, hits)
+            self.assertIn("playerfakeinstance", hits, hits)
 
 
 def run_selftest() -> int:

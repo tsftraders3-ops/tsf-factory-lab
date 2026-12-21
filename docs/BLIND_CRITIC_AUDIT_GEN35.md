@@ -36,6 +36,7 @@ just reading code.
 | 14 | 50818799898 | **P0=0 P1=1 P2=7 P3=9** | ignored-file rider bypass: a session's `git add -f` of an ignored root yaml.py evaded every rider/shadow check while the file executed on the tokened runner (force-stage fix in all 4 apply sites). P2s: age/SHA split reads; apply(from=) dynamic; REQUIRED_WORKFLOWS set-but-empty; stored per-100k poison; truncated sessions fail the leg. P3s: TTL all-zero forms; nonce stored as sha256; single-component allow_paths; direct-child manifest; *.so/*.pyd shadows; scout-fallback prompts | 
 | 15 | 50821666694 | **P0=5 P1=4 P2=8 P3=4** | REGRESSIONS from my own round-14 repairs: unterminated quotes in the SHADOW_BIN lines (rider steps always syntax-failed); orchestrator gate read the wrong env var; the session-job release step executed session-writable claim_task.sh WITH a token. P1s: return@label/braced-when classifier; ts_quarantined rows poisoned the streak they were flagged against; pool probes lacked parse guards; relative-subpackage manifest | 
 | 16 | 50824689003 | **P0=0 P1=6 P2=8 P3=6** | P0 cleared by the round-15 repairs. P1s: `_controlling_kw_context` matched keywords NESTED in a preceding arm's expression (wrong controller — false pos AND false neg); ownership ignored colonless `include("evil")` and stripped interpolated `include("$m")` as literals (zero gaps for unowned modules); lease-cleanup required `session_started` so PRE-session failures (SDK/model/lint — after the claim) orphaned the lease for 220 min; the "tokenless" gate left `ACTIONS_RUNTIME_TOKEN` readable by patched code; no global model-SESSION cap (3 concurrent sessions possible vs the evidenced ≤2); the migration guide never stated scheduled workflows must live on the DEFAULT branch. P2s: plain `.let`/`.run` receivers rejected; single-file allow_paths crashed the gate; all-or-nothing ledger conversion + source deletion; fold top-level glob + unconditional rc 0; prune `0000` TTL; e4c any-mention entries + crashed-probe misclassification. P3s: TTL<max-path; $var fusion; garbage-metric zeroing; streak stable-sort ties; scout-write checks; asset word-splitting |
+| 17 | 50836462281 | **P0=0 P1=1 P2=6 P3=8** | ONE P1 left: the patch-export step's `git add`/`git diff` run in the session-writable worktree AFTER the model — a planted `.git/config` clean-filter/fsmonitor/textconv driver would EXECUTE with the runner's ACTIONS_RUNTIME_TOKEN in env (GITHUB_ENV/GITHUB_PATH poisoning survives into the upload too). P2s: classifier rejects constructions after a prior statement in value blocks and catch arms; lint passes `uses:""`/`run:42`/`runs-on:[""]` and rejects the valid {group,labels} form; smoke hollow-graph check misses INHERITED fields and accepts stub providers; symlink riders (yaml -> a/b); the round-16 shared concurrency group STARVES pending jobs (new arrivals cancel them); pool probes classify rc=124-with-work as failed and rc=0-no-work as alive. P3s: interior-fragment run-ons; flattening collisions; runs-vs-eff-samples alarm gate; nonce in the CI log; masked cleanup releases; hygiene asset listing; scout cat-writes; QA prompt cites TS v5.3.0 in a Kotlin app |
 
 *(Round-9 taught the honest-verification lesson this doc records: the
 "converged at round 8" claim below was committed 9 minutes BEFORE the
@@ -139,8 +140,10 @@ the SHADOW_BIN rider lines; the session-job release step executing
 session-writable claim_task.sh WITH a token) → fixed in `7dd8214` (the
 fresh-runner lease-cleanup job replaced every in-session release path;
 selftests 43 green). Round 16 (run 50824689003, verdict artifact
-`blind-critic-round16`) → **P0=0 P1=6 P2=8 P3=6** → the round-16 fix
-batch below.
+`blind-critic-round16`) → **P0=0 P1=6 P2=8 P3=6** → fixed in `9e77c4a`
+(the round-16 fix chain below). Round 17 (run 50836462281, verdict artifact
+`blind-critic-round17`) → **P0=0 P1=1 P2=6 P3=8** → the round-17 fix batch
+below.
 
 ### Round-16 fix chain (all six P1s + the mechanical P2/P3s)
 
@@ -208,7 +211,66 @@ winner; T3 git branch -r clean; T4 zero workflows fired by the custom-ref
 pushes, API-verified: total_runs unchanged at 28; T5 nonce-authorized
 releases + zero leftover refs).
 
-### Round-12 fix chain (the P1 + headline P2s)
+### Round-17 fix chain (the P1 + the P2/P3 batch)
+
+35. **Export-step hardening (P1-R17)** → both session jobs snapshot
+    `.git/config` BEFORE the model runs and the export step restores it,
+    truncates `GITHUB_ENV`/`GITHUB_PATH` (poisoned env/PATH files die with
+    the export), unsets `GIT_*`/`LD_*` overrides, and runs git with
+    `-c core.fsmonitor=false -c core.attributesFile=/dev/null` + `--no-ext-diff
+    --no-textconv` — planted clean-filter/fsmonitor/textconv drivers can no
+    longer execute in the export with the runner's env.
+36. **Slot-lease session envelope (P2-R17)** → the round-16 shared job-level
+    concurrency group is REMOVED (it starved pending jobs — GitHub cancels
+    the pending job when a new one enters a full group); the cross-workflow
+    ≤2-session envelope is enforced by TWO SLOT LEASES (model-session-A/B)
+    claimed before the session step (both workflows), released by publish
+    (worker, green), lease-cleanup (worker, widened to `publish != success`
+    so cancellations release too), and the always()-conditioned telemetry
+    job (orchestrator, cancellations included). Honest deferral when both
+    slots are held: the session step is skipped, exit green, next cron
+    retries.
+37. **Classifier statement-continuation + catch arms (P2-R17)** → `;`-prev
+    resolves the enclosing block (`by lazy { init(); X() }` passes);
+    `}`-prev resolves the block opener's introducer — try/catch arms
+    (`val b = try { x } catch (e) { X() }` passes; discarded try/catch
+    statements reject). Selftested per case.
+38. **Lint value shapes (P2-R17)** → run/uses must be non-empty STRINGS;
+    runs-on accepts a non-empty string, a list of non-empty strings, or the
+    `{group, labels}` mapping; `uses: ""`/`run: 42`/`runs-on: [""]` now
+    fail, `{group: …}` no longer false-rejects.
+39. **Smoke superclass chain (P2-R17)** → the hollow-graph field walk covers
+    the FULL superclass chain (declaredFields per class, deduped) and asserts
+    each field's runtime class is CONCRETE (non-interface, non-abstract) —
+    inherited providers and stub classes no longer pass.
+40. **Symlink riders (P2-R17)** → all four rider blocks gain a `git diff
+    --cached --raw` mode-120000 top-level-symlink check (yaml -> a/b with
+    a/b/__init__.py).
+41. **Pool-probe work-evidence classification (P2-R17)** → rc=124 with
+    real events/tools = `switch_survived_cap`/`control_survived_cap`
+    (pool-ALIVE evidence, green leg); rc=0 with negligible work is
+    INCONCLUSIVE (fail); the unreachable parse_failed branch is removed.
+42. **P3 batch** → interior-fragment run-on compounds (myfakeplayer) with a
+    long-compound guard; the flattening `mv` step is GONE (fold rglobs —
+    run-scoped artifact collisions); per_model_verdict tracks `eff_samples`
+    and the qualification alarm gates on the SAMPLE count; the claim nonce
+    prints only for LOCAL callers (CI shows a masked confirmation); the
+    cleanup release tolerates only already-gone/owned-by-other/unreadable
+    outcomes and fails on transport; the hygiene asset step checks the
+    listing rc, counts delete failures, and exits non-zero; scout harness
+    writes go through temp+rename (both the bench driver and
+    factory_common); tester_qa_v3 cites the violated Kotlin/Android/Media3
+    contract, not "TS v5.3.0 source behavior".
+
+**Live verification of the round-17 batch (all before the round-18
+submission):** verify_wiring selftests 48 → **50/50 green** (2 new regression
+tests); telemetry 15/15; claim selftest; workflow_lint green on all three
+drop-in workflows + REQUIRED dispatchability (a YAML regression I introduced
+in the publish step was caught by exactly this lint before commit);
+real-tree calibration identical before/after the batch (38 genuine DemoCatalog
+debt, 0 bindings/manifest/ownership problems); the live lease CAS drill
+re-run green (CAS, exactly-one-winner race, clean branch list, zero workflow
+triggers, nonce releases, zero leftover refs).
 
 27. **ls-remote under `bash -e` (P1-R12)** → the absent-branch probe runs
     inside `if git ls-remote …; then LSRC=0; else LSRC=$?; fi` in BOTH the

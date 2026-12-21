@@ -193,13 +193,26 @@ jobs:
             # split or matched against the worktree and the WRONG (or no)
             # asset was deleted while `|| true` masked failures. Line-wise
             # read; delete failures are SURFACED.
+            # Round-17 (P3): the LISTING itself is rc-checked (a masked gh
+            # failure previously looped over zero assets and went green with
+            # strays remaining), delete failures are COUNTED, and any
+            # failure fails the step — canonicalization can no longer pass
+            # with stray assets still on the release.
+            ASSETS="$(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name')" || {
+              echo "::error::release-asset listing failed (gh transport) — canonicalization unverified"; exit 1; }
+            fails=0
             while IFS= read -r asset; do
               [ -n "$asset" ] || continue
               if [ "$asset" != "tsf-music-kotlin-debug.apk" ]; then
                 echo "deleting stray release asset: $asset"
                 if ! gh release delete-asset nightly-kotlin-debug "$asset"; then
-                  echo "::warning::delete-asset FAILED for '$asset' — surfaced, not masked"
+                  echo "::error::delete-asset FAILED for '$asset'"
+                  fails=$(( fails + 1 ))
                 fi
               fi
-            done < <(gh release view nightly-kotlin-debug --json assets --jq '.assets[].name')
+            done < <(printf '%s\n' "$ASSETS")
+            if [ "$fails" -ne 0 ]; then
+              echo "::error::${fails} stray release asset(s) could not be deleted"
+              exit 1
+            fi
           fi
