@@ -1,0 +1,70 @@
+name: bench-opencode-429
+# E4 — parallel OpenCode free-model probe (Phase 3/4 rate-limit evidence).
+# Runs a single-turn PROBE_OK request on N parallel GitHub-hosted runners from
+# the same repository, mirroring the production pre-flight probe exactly, and
+# records: exit code, wall-clock, free-limit 429 detection, retryAfterMs.
+# This measures provider throttling from GitHub runner egress IPs vs the
+# residential/laptop baseline documented in the master context.
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: 'number of parallel probe jobs (1-8)'
+        default: '3'
+        type: string
+      model:
+        description: 'OpenCode model to probe'
+        default: 'opencode/deepseek-v4.1-flash-free#max'
+        type: string
+      label:
+        description: 'experiment label'
+        default: 'e4-429'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: [0, 1, 2, 3, 4, 5, 6, 7]
+    name: probe-${{ matrix.idx }}
+    if: ${{ matrix.idx < fromJSON(inputs.n) }}
+    steps:
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          opencode --version
+      - name: Timed 1-turn model probe
+        env:
+          MODEL: ${{ inputs.model }}
+          IDX: ${{ matrix.idx }}
+        run: |
+          T0="$(date +%s)"
+          timeout --signal=TERM --kill-after=15s 240s \
+            opencode run --standalone --auto --archived --format json --model "$MODEL" \
+            'Reply with exactly PROBE_OK and nothing else.' \
+            > /tmp/events.jsonl 2> /tmp/stderr.log
+          RC=$?
+          T1="$(date +%s)"
+          IP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"
+          echo "PROBE idx=${IDX} model=${MODEL}"
+          echo "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"
+          if grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null; then
+            echo "RATE_LIMITED=1"
+          else
+            echo "RATE_LIMITED=0"
+          fi
+          RETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
+          echo "RETRY_AFTER_MS=${RETRY:-0}"
+          echo "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"
+          echo "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"
+          echo '--- events head ---'; head -c 600 /tmp/events.jsonl; echo
+          echo '--- stderr tail ---'; tail -c 600 /tmp/stderr.log; echo
+          echo "PROBE_DONE idx=${IDX} rc=${RC}"

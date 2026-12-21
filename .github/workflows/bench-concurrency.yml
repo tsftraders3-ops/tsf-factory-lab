@@ -1,0 +1,52 @@
+name: bench-concurrency
+# E1 — concurrency scaling + queue latency probe (Phase 3).
+# Measures: dispatch→job-start queue wait per concurrency level, actual parallel
+# overlap, wall-clock, and runner egress IP reuse (429-hypothesis evidence).
+# Jobs sleep only; every job emits telemetry markers in the job log so the
+# experiment is legitimate repo CI evidence for the factory design.
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: 'number of probe jobs to start (1-12)'
+        default: '12'
+        type: string
+      duration:
+        description: 'per-job sleep seconds'
+        default: '90'
+        type: string
+      label:
+        description: 'experiment label for the telemetry ledger'
+        default: 'e1-concurrency'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    name: probe-${{ matrix.idx }}
+    if: ${{ matrix.idx < fromJSON(inputs.n) }}
+    steps:
+      - name: Record probe telemetry
+        run: |
+          IP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"
+          echo "PROBE idx=${{ matrix.idx }} label=${{ inputs.label }} n=${{ inputs.n }} duration=${{ inputs.duration }}"
+          echo "RUNNER_EGRESS_IP=${IP}"
+          echo "JOB_START_EPOCH=$(date +%s)"
+          sleep "${{ inputs.duration }}"
+          echo "JOB_END_EPOCH=$(date +%s)"
+          echo "PROBE_DONE idx=${{ matrix.idx }}"
+      - name: Emit step summary
+        run: |
+          {
+            echo "### probe-${{ matrix.idx }}"
+            echo "- label: ${{ inputs.label }} · n=${{ inputs.n }} · sleep=${{ inputs.duration }}s"
+            echo "- job: \`${GITHUB_JOB}\` · runner: \`${RUNNER_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
