@@ -76,7 +76,7 @@ many turns). Runs: pilot 50749042407, wave1 50749983207, wave2 50751551377
 | Model acceptance (4 configs: deepseek#max, muse bare, muse#max, hy4 bare) | **4/4 ok** (rc=0, exact-reply verified) — the strict allowlist is real and the `#max` variant is accepted |
 | Trivial single-turn probes (all waves, incl. immediately after session deaths) | **clean throughout the day** (E4b 60/60 at 04:20; mechanics 6/6 at 07:11; pool probes 2+2 at 07:30) |
 | Real agentic sessions, 14 concurrent (wave2, 07:29–07:31 UTC) | **3 completed, 11 instant `provider.free-limit` at 0–1 s** (1–2 internal turns, ≤5.4k tokens) — deepseek#max, muse-ember, and hy4 alike |
-| Quota-pool independence (pool variant, same runner IP) | **deepseek dies → muse probes CLEAN ×2; muse dies → deepseek probes CLEAN ×2** — the two families have independent pools; the co-primary failover is real redundancy |
+| Quota-pool independence (pool variant, same runner IP) | wave-2 single-shot probes were CLEAN ×2 in both directions — but single-shots are the shape that never free-limits, so that proved nothing (Blind-Critic round-2 caught the confound). The re-run (e4c-pool2, run 50757137842) with SUSTAINED-shape probes: **the switch model's sustained probe ALSO died free-limited in BOTH directions** — session-scale pool independence is NOT established; busy-hour posture = checkpoint + honor retryAfterMs + retry next window |
 | Minutes-to-429 / tokens-before-429 on a clean window | **not yet measurable** — no clean window survived long enough at busy hours; the harness records them automatically when a window opens (nightly re-run recommended) |
 | Sub-agent fan-out collision | fanout jobs died at the same free-limit gate as solo (11/11) — heavy fan-out is infeasible at busy hours; scouts are a context-budget tool, not a throughput multiplier on the free tier |
 | Hour-of-day trajectory | 04:20 clean (E4b) → 07:11 mixed (pilot: first calls clean, follow-ups 429) → 07:18 mixed (2 clean / 5 dead) → 07:29 all-429 — the anonymous pool degrades through the (UTC) morning |
@@ -87,7 +87,9 @@ many turns). Runs: pilot 50749042407, wave1 50749983207, wave2 50751551377
    IP (pool-variant control probes), while fresh runner IPs running real
    sessions 429 instantly. Multi-invocation `-s` continuation calls 429'd
    13/13 — single-invocation sessions are the production shape and the only
-   viable one.
+   viable one. The sustained-shape re-run further showed BOTH allowlist
+   models' sessions dying at busy hours — the co-primary failover is a
+   next-WINDOW retry, not a same-minute rescue.
 2. **E7's 4 concurrent sessions produced 3 greens in the same window** the
    E4c sessions died in — session admission is lottery-like at busy hours
    (≈1–3 concurrent), which sizes the factory's real-session concurrency to
