@@ -1,0 +1,88 @@
+name: bench-opencode-load
+# E4b — rolling-window load probe (Phase 3/4 rate-limit evidence).
+# Each job makes a small fixed sequence of 1-turn calls spaced 30s apart,
+# mirroring the factory's sustained single-model usage, and records every
+# free-limit 429 + retryAfterMs per call index. Bounded: 10 calls/job.
+on:
+  workflow_dispatch:
+    inputs:
+      indices:
+        description: 'JSON array of probe indices, e.g. [0,1,2]'
+        default: '[0,1,2]'
+        type: string
+      model:
+        description: 'OpenCode model to probe'
+        default: 'opencode/deepseek-v4.1-flash-free#max'
+        type: string
+      calls:
+        description: 'sequential calls per job'
+        default: '10'
+        type: string
+      gap_s:
+        description: 'seconds between calls'
+        default: '30'
+        type: string
+      label:
+        description: 'experiment label'
+        default: 'e4b-load'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: ${{ fromJSON(inputs.indices) }}
+    name: load-${{ matrix.idx }}
+    steps:
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify OpenCode CLI is on PATH
+        run: opencode --version
+      - name: Sequential load probe
+        env:
+          MODEL: ${{ inputs.model }}
+          IDX: ${{ matrix.idx }}
+          CALLS: ${{ inputs.calls }}
+          GAP: ${{ inputs.gap_s }}
+        run: |
+          set +e
+          IP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"
+          echo "LOAD_PROBE idx=${IDX} model=${MODEL} calls=${CALLS} gap=${GAP}s ip=${IP}"
+          N429=0
+          OK=0
+          FAIL=0
+          i=1
+          while [ "$i" -le "${CALLS}" ]; do
+            T0="$(date +%s)"
+            timeout --signal=TERM --kill-after=10s 90s \
+              opencode run --standalone --auto --archived --format json --model "$MODEL" \
+              "Reply with exactly PROBE_OK_${i} and nothing else." \
+              > /tmp/call.jsonl 2> /tmp/call.err
+            RC=$?
+            T1="$(date +%s)"
+            RL=0
+            if grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/call.jsonl /tmp/call.err 2>/dev/null; then
+              RL=1; N429=$((N429+1))
+            fi
+            if [ "$RC" -eq 0 ] && grep -q "PROBE_OK_${i}" /tmp/call.jsonl 2>/dev/null; then
+              OK=$((OK+1)); STATUS=ok
+            elif [ "$RL" -eq 1 ]; then
+              STATUS=RATE_LIMITED
+            else
+              FAIL=$((FAIL+1)); STATUS=err
+            fi
+            RETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/call.jsonl /tmp/call.err 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
+            echo "CALL idx=${IDX} n=${i} status=${STATUS} rc=${RC} elapsed_s=$((T1-T0)) retry_after_ms=${RETRY:-0}"
+            i=$((i+1))
+            [ "$i" -le "${CALLS}" ] && sleep "${GAP}"
+          done
+          echo "LOAD_SUMMARY idx=${IDX} ip=${IP} ok=${OK} rate_limited=${N429} other_fail=${FAIL} total=${CALLS}"

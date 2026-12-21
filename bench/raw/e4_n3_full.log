@@ -1,0 +1,327 @@
+﻿2026-12-21T04:15:33.8670137Z Current runner version: '2.338.2'
+2026-12-21T04:15:33.8712029Z ##[group]Runner Image Provisioner
+2026-12-21T04:15:33.8713511Z Hosted Compute Agent
+2026-12-21T04:15:33.8714701Z Version: 20261207.648
+2026-12-21T04:15:33.8716014Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-21T04:15:33.8717286Z Build Date: 2026-12-07T12:11:09Z
+2026-12-21T04:15:33.8718590Z Worker ID: {38387361-5efc-4a54-b357-b6d4fd6dba64}
+2026-12-21T04:15:33.8719876Z Region: eastus
+2026-12-21T04:15:33.8720903Z Cloud: Azure
+2026-12-21T04:15:33.8721896Z ##[endgroup]
+2026-12-21T04:15:33.8724809Z ##[group]Operating System
+2026-12-21T04:15:33.8725916Z Ubuntu
+2026-12-21T04:15:33.8726794Z 26.04.1
+2026-12-21T04:15:33.8727645Z LTS
+2026-12-21T04:15:33.8729059Z ##[endgroup]
+2026-12-21T04:15:33.8730061Z ##[group]Runner Image
+2026-12-21T04:15:33.8731201Z Image: ubuntu-26.04
+2026-12-21T04:15:33.8732713Z Version: 20261214.36.1
+2026-12-21T04:15:33.8735233Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-21T04:15:33.8738041Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-21T04:15:33.8739902Z ##[endgroup]
+2026-12-21T04:15:33.8741885Z ##[group]GITHUB_TOKEN Permissions
+2026-12-21T04:15:33.8745575Z Contents: read
+2026-12-21T04:15:33.8746584Z Metadata: read
+2026-12-21T04:15:33.8747635Z ##[endgroup]
+2026-12-21T04:15:33.8750850Z Secret source: Actions
+2026-12-21T04:15:33.8752530Z Cache mode: write
+2026-12-21T04:15:33.8754062Z Prepare workflow directory
+2026-12-21T04:15:33.9278690Z Prepare all required actions
+2026-12-21T04:15:33.9476000Z Complete job name: probe-1
+2026-12-21T04:15:34.0680571Z ##[group]Run curl -fsSL https://opencode.ai/v2/install | bash
+2026-12-21T04:15:34.0681772Z [36;1mcurl -fsSL https://opencode.ai/v2/install | bash[0m
+2026-12-21T04:15:34.0682654Z [36;1mecho "$HOME/.opencode/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:34.0683551Z [36;1mecho "$HOME/.local/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:34.1317661Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:34.1318794Z ##[endgroup]
+2026-12-21T04:15:34.4446836Z [0m
+2026-12-21T04:15:34.4448115Z [0;2mInstalling [0mopencode [0;2mversion: [0m2.6.6[0m
+2026-12-21T04:15:34.5383813Z 
+2026-12-21T04:15:34.6386762Z ############                                                              16.8%
+2026-12-21T04:15:34.7397198Z ###############################                                           43.1%
+2026-12-21T04:15:34.8081346Z ######################################################                    75.6%
+2026-12-21T04:15:34.8084182Z ######################################################################## 100.0%
+2026-12-21T04:15:36.1528880Z [0m[0;2mSuccessfully added [0mopencode [0;2mto $PATH in [0m/home/runner/.bashrc[0m
+2026-12-21T04:15:36.1530611Z [0mAdded /home/runner/.opencode/bin to $GITHUB_PATH[0m
+2026-12-21T04:15:36.1531829Z 
+2026-12-21T04:15:36.1532563Z [0;2m                    [0m             ▄     
+2026-12-21T04:15:36.1533649Z [0;2m█▀▀█ █▀▀█ █▀▀█ █▀▀▄ [0m█▀▀▀ █▀▀█ █▀▀█ █▀▀█
+2026-12-21T04:15:36.1534796Z [0;2m█░░█ █░░█ █▀▀▀ █░░█ [0m█░░░ █░░█ █░░█ █▀▀▀
+2026-12-21T04:15:36.1535664Z [0;2m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ [0m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+2026-12-21T04:15:36.1536147Z 
+2026-12-21T04:15:36.1536169Z 
+2026-12-21T04:15:36.1536644Z [0;2mOpenCode includes free models, to start:[0m
+2026-12-21T04:15:36.1537217Z 
+2026-12-21T04:15:36.1537783Z exec $SHELL   [0;2m# Reload PATH (or open a new terminal)[0m
+2026-12-21T04:15:36.1538686Z cd <project>  [0;2m# Open directory[0m
+2026-12-21T04:15:36.1539439Z opencode      [0;2m# Run command[0m
+2026-12-21T04:15:36.1539869Z 
+2026-12-21T04:15:36.1540476Z [0;2mFor more information visit [0mhttps://opencode.ai/docs
+2026-12-21T04:15:36.1540880Z 
+2026-12-21T04:15:36.1540903Z 
+2026-12-21T04:15:36.1671336Z ##[group]Run opencode --version
+2026-12-21T04:15:36.1671907Z [36;1mopencode --version[0m
+2026-12-21T04:15:36.1713132Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:36.1713621Z ##[endgroup]
+2026-12-21T04:15:36.2730682Z opencode v2.6.6
+2026-12-21T04:15:36.2894995Z ##[group]Run T0="$(date +%s)"
+2026-12-21T04:15:36.2895578Z [36;1mT0="$(date +%s)"[0m
+2026-12-21T04:15:36.2896098Z [36;1mtimeout --signal=TERM --kill-after=15s 240s \[0m
+2026-12-21T04:15:36.2896772Z [36;1m  opencode run --standalone --auto --archived --format json --model "$MODEL" \[0m
+2026-12-21T04:15:36.2897469Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:36.2898001Z [36;1m  > /tmp/events.jsonl 2> /tmp/stderr.log[0m
+2026-12-21T04:15:36.2898448Z [36;1mRC=$?[0m
+2026-12-21T04:15:36.2898809Z [36;1mT1="$(date +%s)"[0m
+2026-12-21T04:15:36.2899334Z [36;1mIP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"[0m
+2026-12-21T04:15:36.2899913Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:36.2900499Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:36.2901457Z [36;1mif grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null; then[0m
+2026-12-21T04:15:36.2902273Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:36.2902678Z [36;1melse[0m
+2026-12-21T04:15:36.2903040Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:36.2903438Z [36;1mfi[0m
+2026-12-21T04:15:36.2904161Z [36;1mRETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"[0m
+2026-12-21T04:15:36.2905374Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:36.2905959Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:36.2906670Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:36.2907365Z [36;1mecho '--- events head ---'; head -c 600 /tmp/events.jsonl; echo[0m
+2026-12-21T04:15:36.2907971Z [36;1mecho '--- stderr tail ---'; tail -c 600 /tmp/stderr.log; echo[0m
+2026-12-21T04:15:36.2908519Z [36;1mecho "PROBE_DONE idx=${IDX} rc=${RC}"[0m
+2026-12-21T04:15:36.2948045Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:36.2948484Z env:
+2026-12-21T04:15:36.2948881Z   MODEL: opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:36.2949346Z   IDX: 1
+2026-12-21T04:15:36.2949688Z ##[endgroup]
+2026-12-21T04:15:38.7534462Z PROBE idx=1 model=opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:38.7536441Z PROBE_RC=0 ELAPSED_S=2 RUNNER_EGRESS_IP=20.55.86.182
+2026-12-21T04:15:38.7553172Z RATE_LIMITED=0
+2026-12-21T04:15:38.7596933Z RETRY_AFTER_MS=0
+2026-12-21T04:15:38.7634738Z EVENT_LINES=3
+2026-12-21T04:15:38.7656672Z PROBE_OK_PRESENT=1
+2026-12-21T04:15:38.7657471Z --- events head ---
+2026-12-21T04:15:38.7691784Z {"type":"step_start","timestamp":1797826538583,"sessionID":"ses_d69301a62ffeDjJd1shPzWYZsM","part":{"id":"prt_296cfec57001s2E9v5Mb19KTv2","sessionID":"ses_d69301a62ffeDjJd1shPzWYZsM","messageID":"msg_296cfe8210010I4MzzXXYe2L5p","type":"step-start"}}
+2026-12-21T04:15:38.7697898Z {"type":"text","timestamp":1797826538593,"sessionID":"ses_d69301a62ffeDjJd1shPzWYZsM","part":{"id":"prt_296cfec5d001jAPcSYaqFqMFLQ","sessionID":"ses_d69301a62ffeDjJd1shPzWYZsM","messageID":"msg_296cfe8210010I4MzzXXYe2L5p","type":"text","text":"PROBE_OK","time":{"start":1797826538589,"end":1797826538593}}}
+2026-12-21T04:15:38.7699457Z {"type":"step_finish","timestamp":179782653
+2026-12-21T04:15:38.7700206Z --- stderr tail ---
+2026-12-21T04:15:38.7734149Z 
+2026-12-21T04:15:38.7734831Z PROBE_DONE idx=1 rc=0
+2026-12-21T04:15:38.7822142Z Cleaning up orphan processes
+
+﻿2026-12-21T04:15:32.5483406Z Current runner version: '2.338.2'
+2026-12-21T04:15:32.5506183Z ##[group]Runner Image Provisioner
+2026-12-21T04:15:32.5507066Z Hosted Compute Agent
+2026-12-21T04:15:32.5507621Z Version: 20261207.648
+2026-12-21T04:15:32.5508136Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-21T04:15:32.5508796Z Build Date: 2026-12-07T12:11:09Z
+2026-12-21T04:15:32.5509364Z Worker ID: {2f4c96b5-f951-433a-a7b7-5c93ced7da09}
+2026-12-21T04:15:32.5510000Z Region: eastus2
+2026-12-21T04:15:32.5510474Z Cloud: Azure
+2026-12-21T04:15:32.5510916Z ##[endgroup]
+2026-12-21T04:15:32.5512235Z ##[group]Operating System
+2026-12-21T04:15:32.5512759Z Ubuntu
+2026-12-21T04:15:32.5513214Z 26.04.1
+2026-12-21T04:15:32.5513766Z LTS
+2026-12-21T04:15:32.5514204Z ##[endgroup]
+2026-12-21T04:15:32.5514999Z ##[group]Runner Image
+2026-12-21T04:15:32.5515521Z Image: ubuntu-26.04
+2026-12-21T04:15:32.5516009Z Version: 20261214.36.1
+2026-12-21T04:15:32.5517107Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-21T04:15:32.5518386Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-21T04:15:32.5519229Z ##[endgroup]
+2026-12-21T04:15:32.5520202Z ##[group]GITHUB_TOKEN Permissions
+2026-12-21T04:15:32.5522000Z Contents: read
+2026-12-21T04:15:32.5522483Z Metadata: read
+2026-12-21T04:15:32.5523030Z ##[endgroup]
+2026-12-21T04:15:32.5525152Z Secret source: Actions
+2026-12-21T04:15:32.5526012Z Cache mode: write
+2026-12-21T04:15:32.5527137Z Prepare workflow directory
+2026-12-21T04:15:32.5805590Z Prepare all required actions
+2026-12-21T04:15:32.5901932Z Complete job name: probe-0
+2026-12-21T04:15:32.6793260Z ##[group]Run curl -fsSL https://opencode.ai/v2/install | bash
+2026-12-21T04:15:32.6794227Z [36;1mcurl -fsSL https://opencode.ai/v2/install | bash[0m
+2026-12-21T04:15:32.6795244Z [36;1mecho "$HOME/.opencode/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:32.6796136Z [36;1mecho "$HOME/.local/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:32.7127882Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:32.7128780Z ##[endgroup]
+2026-12-21T04:15:33.0513285Z [0m
+2026-12-21T04:15:33.0514666Z [0;2mInstalling [0mopencode [0;2mversion: [0m2.6.6[0m
+2026-12-21T04:15:33.1424104Z 
+2026-12-21T04:15:33.2425665Z ######                                                                     9.0%
+2026-12-21T04:15:33.3426825Z ##################################                                        47.3%
+2026-12-21T04:15:33.3753181Z ##############################################################            86.9%
+2026-12-21T04:15:33.3754291Z ######################################################################## 100.0%
+2026-12-21T04:15:34.5076882Z [0m[0;2mSuccessfully added [0mopencode [0;2mto $PATH in [0m/home/runner/.bashrc[0m
+2026-12-21T04:15:34.5078724Z [0mAdded /home/runner/.opencode/bin to $GITHUB_PATH[0m
+2026-12-21T04:15:34.5079272Z 
+2026-12-21T04:15:34.5079891Z [0;2m                    [0m             ▄     
+2026-12-21T04:15:34.5080668Z [0;2m█▀▀█ █▀▀█ █▀▀█ █▀▀▄ [0m█▀▀▀ █▀▀█ █▀▀█ █▀▀█
+2026-12-21T04:15:34.5081350Z [0;2m█░░█ █░░█ █▀▀▀ █░░█ [0m█░░░ █░░█ █░░█ █▀▀▀
+2026-12-21T04:15:34.5082012Z [0;2m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ [0m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+2026-12-21T04:15:34.5082335Z 
+2026-12-21T04:15:34.5082363Z 
+2026-12-21T04:15:34.5082643Z [0;2mOpenCode includes free models, to start:[0m
+2026-12-21T04:15:34.5082994Z 
+2026-12-21T04:15:34.5083346Z exec $SHELL   [0;2m# Reload PATH (or open a new terminal)[0m
+2026-12-21T04:15:34.5083985Z cd <project>  [0;2m# Open directory[0m
+2026-12-21T04:15:34.5084719Z opencode      [0;2m# Run command[0m
+2026-12-21T04:15:34.5085002Z 
+2026-12-21T04:15:34.5085552Z [0;2mFor more information visit [0mhttps://opencode.ai/docs
+2026-12-21T04:15:34.5085967Z 
+2026-12-21T04:15:34.5085982Z 
+2026-12-21T04:15:34.5195289Z ##[group]Run opencode --version
+2026-12-21T04:15:34.5195760Z [36;1mopencode --version[0m
+2026-12-21T04:15:34.5234162Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:34.5234796Z ##[endgroup]
+2026-12-21T04:15:34.6087656Z opencode v2.6.6
+2026-12-21T04:15:34.6217918Z ##[group]Run T0="$(date +%s)"
+2026-12-21T04:15:34.6218340Z [36;1mT0="$(date +%s)"[0m
+2026-12-21T04:15:34.6218729Z [36;1mtimeout --signal=TERM --kill-after=15s 240s \[0m
+2026-12-21T04:15:34.6219275Z [36;1m  opencode run --standalone --auto --archived --format json --model "$MODEL" \[0m
+2026-12-21T04:15:34.6219848Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:34.6220272Z [36;1m  > /tmp/events.jsonl 2> /tmp/stderr.log[0m
+2026-12-21T04:15:34.6220641Z [36;1mRC=$?[0m
+2026-12-21T04:15:34.6220934Z [36;1mT1="$(date +%s)"[0m
+2026-12-21T04:15:34.6221383Z [36;1mIP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"[0m
+2026-12-21T04:15:34.6221838Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:34.6222300Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:34.6223047Z [36;1mif grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null; then[0m
+2026-12-21T04:15:34.6223705Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:34.6224042Z [36;1melse[0m
+2026-12-21T04:15:34.6224503Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:34.6224883Z [36;1mfi[0m
+2026-12-21T04:15:34.6225458Z [36;1mRETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"[0m
+2026-12-21T04:15:34.6226084Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:34.6226528Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:34.6227087Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:34.6227635Z [36;1mecho '--- events head ---'; head -c 600 /tmp/events.jsonl; echo[0m
+2026-12-21T04:15:34.6228112Z [36;1mecho '--- stderr tail ---'; tail -c 600 /tmp/stderr.log; echo[0m
+2026-12-21T04:15:34.6228550Z [36;1mecho "PROBE_DONE idx=${IDX} rc=${RC}"[0m
+2026-12-21T04:15:34.6263924Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:34.6264274Z env:
+2026-12-21T04:15:34.6264769Z   MODEL: opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:34.6265148Z   IDX: 0
+2026-12-21T04:15:34.6265431Z ##[endgroup]
+2026-12-21T04:15:39.8035543Z PROBE idx=0 model=opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:39.8036306Z PROBE_RC=0 ELAPSED_S=5 RUNNER_EGRESS_IP=20.161.188.81
+2026-12-21T04:15:39.8059169Z RATE_LIMITED=0
+2026-12-21T04:15:39.8102007Z RETRY_AFTER_MS=0
+2026-12-21T04:15:39.8133207Z EVENT_LINES=3
+2026-12-21T04:15:39.8149671Z PROBE_OK_PRESENT=1
+2026-12-21T04:15:39.8150075Z --- events head ---
+2026-12-21T04:15:39.8172387Z {"type":"step_start","timestamp":1797826539570,"sessionID":"ses_d6930214dffeQ97VjIZdxMBvP1","part":{"id":"prt_296cff031001reT5KTpcBppLOj","sessionID":"ses_d6930214dffeQ97VjIZdxMBvP1","messageID":"msg_296cfe09d001J1R8Du0E0AcdAr","type":"step-start"}}
+2026-12-21T04:15:39.8175247Z {"type":"text","timestamp":1797826539577,"sessionID":"ses_d6930214dffeQ97VjIZdxMBvP1","part":{"id":"prt_296cff036001ubZn5YsqIYBCg8","sessionID":"ses_d6930214dffeQ97VjIZdxMBvP1","messageID":"msg_296cfe09d001J1R8Du0E0AcdAr","type":"text","text":"PROBE_OK","time":{"start":1797826539574,"end":1797826539577}}}
+2026-12-21T04:15:39.8176794Z {"type":"step_finish","timestamp":179782653
+2026-12-21T04:15:39.8177228Z --- stderr tail ---
+2026-12-21T04:15:39.8224151Z 
+2026-12-21T04:15:39.8225607Z PROBE_DONE idx=0 rc=0
+2026-12-21T04:15:39.8340688Z Cleaning up orphan processes
+
+﻿2026-12-21T04:15:48.6386661Z Current runner version: '2.338.2'
+2026-12-21T04:15:48.6403922Z ##[group]Runner Image Provisioner
+2026-12-21T04:15:48.6404589Z Hosted Compute Agent
+2026-12-21T04:15:48.6405037Z Version: 20261207.648
+2026-12-21T04:15:48.6405542Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-21T04:15:48.6406049Z Build Date: 2026-12-07T12:11:09Z
+2026-12-21T04:15:48.6406559Z Worker ID: {6ce58155-4e39-4444-b6ec-deb1145ddf91}
+2026-12-21T04:15:48.6407275Z Region: us-west-2
+2026-12-21T04:15:48.6407705Z Cloud: AWS
+2026-12-21T04:15:48.6408111Z ##[endgroup]
+2026-12-21T04:15:48.6409051Z ##[group]Operating System
+2026-12-21T04:15:48.6409502Z Ubuntu
+2026-12-21T04:15:48.6409874Z 26.04.1
+2026-12-21T04:15:48.6410271Z LTS
+2026-12-21T04:15:48.6410702Z ##[endgroup]
+2026-12-21T04:15:48.6411085Z ##[group]Runner Image
+2026-12-21T04:15:48.6411522Z Image: ubuntu-26.04
+2026-12-21T04:15:48.6411913Z Version: 20261214.36.1
+2026-12-21T04:15:48.6412833Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-21T04:15:48.6413893Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-21T04:15:48.6414581Z ##[endgroup]
+2026-12-21T04:15:48.6415350Z ##[group]GITHUB_TOKEN Permissions
+2026-12-21T04:15:48.6416879Z Contents: read
+2026-12-21T04:15:48.6417494Z Metadata: read
+2026-12-21T04:15:48.6417886Z ##[endgroup]
+2026-12-21T04:15:48.6419401Z Secret source: Actions
+2026-12-21T04:15:48.6420043Z Cache mode: write
+2026-12-21T04:15:48.6420605Z Prepare workflow directory
+2026-12-21T04:15:48.6648357Z Prepare all required actions
+2026-12-21T04:15:48.6730791Z Complete job name: probe-2
+2026-12-21T04:15:48.7439846Z ##[group]Run curl -fsSL https://opencode.ai/v2/install | bash
+2026-12-21T04:15:48.7440663Z [36;1mcurl -fsSL https://opencode.ai/v2/install | bash[0m
+2026-12-21T04:15:48.7441522Z [36;1mecho "$HOME/.opencode/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:48.7442185Z [36;1mecho "$HOME/.local/bin" >> "$GITHUB_PATH"[0m
+2026-12-21T04:15:49.9514128Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:49.9515346Z ##[endgroup]
+2026-12-21T04:15:50.2878664Z [0m
+2026-12-21T04:15:50.2879678Z [0;2mInstalling [0mopencode [0;2mversion: [0m2.6.6[0m
+2026-12-21T04:15:50.3844358Z 
+2026-12-21T04:15:50.4844888Z #####                                                                      8.2%
+2026-12-21T04:15:50.5849817Z ###########################                                               38.7%
+2026-12-21T04:15:50.6679942Z ####################################################                      73.1%
+2026-12-21T04:15:51.7990922Z ######################################################################## 100.0%
+2026-12-21T04:15:51.7992027Z [0m[0;2mSuccessfully added [0mopencode [0;2mto $PATH in [0m/home/runner/.bashrc[0m
+2026-12-21T04:15:51.7992824Z [0mAdded /home/runner/.opencode/bin to $GITHUB_PATH[0m
+2026-12-21T04:15:51.7993176Z 
+2026-12-21T04:15:51.7994393Z [0;2m                    [0m             ▄     
+2026-12-21T04:15:51.7995286Z [0;2m█▀▀█ █▀▀█ █▀▀█ █▀▀▄ [0m█▀▀▀ █▀▀█ █▀▀█ █▀▀█
+2026-12-21T04:15:51.7995779Z [0;2m█░░█ █░░█ █▀▀▀ █░░█ [0m█░░░ █░░█ █░░█ █▀▀▀
+2026-12-21T04:15:51.7996192Z [0;2m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ [0m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+2026-12-21T04:15:51.7996467Z 
+2026-12-21T04:15:51.7996473Z 
+2026-12-21T04:15:51.7996657Z [0;2mOpenCode includes free models, to start:[0m
+2026-12-21T04:15:51.7996894Z 
+2026-12-21T04:15:51.7997320Z exec $SHELL   [0;2m# Reload PATH (or open a new terminal)[0m
+2026-12-21T04:15:51.7997910Z cd <project>  [0;2m# Open directory[0m
+2026-12-21T04:15:51.7998269Z opencode      [0;2m# Run command[0m
+2026-12-21T04:15:51.7998454Z 
+2026-12-21T04:15:51.7998812Z [0;2mFor more information visit [0mhttps://opencode.ai/docs
+2026-12-21T04:15:51.7999124Z 
+2026-12-21T04:15:51.7999133Z 
+2026-12-21T04:15:51.8095653Z ##[group]Run opencode --version
+2026-12-21T04:15:51.8095994Z [36;1mopencode --version[0m
+2026-12-21T04:15:51.8127732Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:51.8128078Z ##[endgroup]
+2026-12-21T04:15:51.8826626Z opencode v2.6.6
+2026-12-21T04:15:51.8931443Z ##[group]Run T0="$(date +%s)"
+2026-12-21T04:15:51.8931797Z [36;1mT0="$(date +%s)"[0m
+2026-12-21T04:15:51.8932121Z [36;1mtimeout --signal=TERM --kill-after=15s 240s \[0m
+2026-12-21T04:15:51.8932626Z [36;1m  opencode run --standalone --auto --archived --format json --model "$MODEL" \[0m
+2026-12-21T04:15:51.8933045Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:51.8933732Z [36;1m  > /tmp/events.jsonl 2> /tmp/stderr.log[0m
+2026-12-21T04:15:51.8934062Z [36;1mRC=$?[0m
+2026-12-21T04:15:51.8934316Z [36;1mT1="$(date +%s)"[0m
+2026-12-21T04:15:51.8934703Z [36;1mIP="$(curl -s -m 10 https://api.ipify.org || echo unavailable)"[0m
+2026-12-21T04:15:51.8935125Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:51.8935601Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:51.8936240Z [36;1mif grep -qiE 'provider\.free-limit|FreeUsageLimitError|Free usage limit reached' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null; then[0m
+2026-12-21T04:15:51.8936823Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:51.8937261Z [36;1melse[0m
+2026-12-21T04:15:51.8937554Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:51.8937843Z [36;1mfi[0m
+2026-12-21T04:15:51.8938335Z [36;1mRETRY="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' /tmp/events.jsonl /tmp/stderr.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"[0m
+2026-12-21T04:15:51.8938898Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:51.8939282Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:51.8939786Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:51.8940254Z [36;1mecho '--- events head ---'; head -c 600 /tmp/events.jsonl; echo[0m
+2026-12-21T04:15:51.8940666Z [36;1mecho '--- stderr tail ---'; tail -c 600 /tmp/stderr.log; echo[0m
+2026-12-21T04:15:51.8941071Z [36;1mecho "PROBE_DONE idx=${IDX} rc=${RC}"[0m
+2026-12-21T04:15:51.8971085Z shell: /usr/bin/bash -e {0}
+2026-12-21T04:15:51.8971420Z env:
+2026-12-21T04:15:51.8971742Z   MODEL: opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:51.8972068Z   IDX: 2
+2026-12-21T04:15:51.8972370Z ##[endgroup]
+2026-12-21T04:15:54.9916854Z PROBE idx=2 model=opencode/deepseek-v4.1-flash-free#max
+2026-12-21T04:15:54.9917965Z PROBE_RC=0 ELAPSED_S=3 RUNNER_EGRESS_IP=3.42.157.20
+2026-12-21T04:15:54.9928724Z RATE_LIMITED=0
+2026-12-21T04:15:54.9958137Z RETRY_AFTER_MS=0
+2026-12-21T04:15:54.9984029Z EVENT_LINES=3
+2026-12-21T04:15:54.9994694Z PROBE_OK_PRESENT=1
+2026-12-21T04:15:54.9995169Z --- events head ---
+2026-12-21T04:15:55.0012211Z {"type":"step_start","timestamp":1797826554502,"sessionID":"ses_d692fde1affeDXNBFfRODrGt7l","part":{"id":"prt_296d02a860011fbDCCQlPPeBbl","sessionID":"ses_d692fde1affeDXNBFfRODrGt7l","messageID":"msg_296d0239e001q12mV2Fns57nYH","type":"step-start"}}
+2026-12-21T04:15:55.0014395Z {"type":"text","timestamp":1797826554793,"sessionID":"ses_d692fde1affeDXNBFfRODrGt7l","part":{"id":"prt_296d02b86002MVgRpXr0f6S6Zd","sessionID":"ses_d692fde1affeDXNBFfRODrGt7l","messageID":"msg_296d0239e001q12mV2Fns57nYH","type":"text","text":"PROBE_OK","time":{"start":1797826554758,"end":1797826554793}}}
+2026-12-21T04:15:55.0015811Z {"type":"step_finish","timestamp":179782655
+2026-12-21T04:15:55.0016196Z --- stderr tail ---
+2026-12-21T04:15:55.0030792Z 
+2026-12-21T04:15:55.0031042Z PROBE_DONE idx=2 rc=0
+2026-12-21T04:15:55.0111157Z Cleaning up orphan processes
+

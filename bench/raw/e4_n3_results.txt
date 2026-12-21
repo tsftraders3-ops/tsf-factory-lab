@@ -1,0 +1,27 @@
+--- job 156531225807 ---
+2026-12-21T04:15:36.2897469Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:36.2899913Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:36.2900499Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:36.2902273Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:36.2903040Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:36.2905374Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:36.2905959Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:36.2906670Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+--- job 156531226027 ---
+2026-12-21T04:15:34.6219848Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:34.6221838Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:34.6222300Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:34.6223705Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:34.6224503Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:34.6226084Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:34.6226528Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:34.6227087Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+--- job 156531226121 ---
+2026-12-21T04:15:51.8933045Z [36;1m  'Reply with exactly PROBE_OK and nothing else.' \[0m
+2026-12-21T04:15:51.8935125Z [36;1mecho "PROBE idx=${IDX} model=${MODEL}"[0m
+2026-12-21T04:15:51.8935601Z [36;1mecho "PROBE_RC=${RC} ELAPSED_S=$((T1-T0)) RUNNER_EGRESS_IP=${IP}"[0m
+2026-12-21T04:15:51.8936823Z [36;1m  echo "RATE_LIMITED=1"[0m
+2026-12-21T04:15:51.8937554Z [36;1m  echo "RATE_LIMITED=0"[0m
+2026-12-21T04:15:51.8938898Z [36;1mecho "RETRY_AFTER_MS=${RETRY:-0}"[0m
+2026-12-21T04:15:51.8939282Z [36;1mecho "EVENT_LINES=$(wc -l < /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
+2026-12-21T04:15:51.8939786Z [36;1mecho "PROBE_OK_PRESENT=$(grep -c 'PROBE_OK' /tmp/events.jsonl 2>/dev/null || echo 0)"[0m
