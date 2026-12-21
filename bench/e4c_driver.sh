@@ -223,8 +223,13 @@ if [ "$VARIANT" = "solo" ] || [ "$VARIANT" = "fanout" ] || [ "$VARIANT" = "pool"
     # (the zero-evidence-green class).
     MCHK="$(parse_session "$DIR/session.jsonl")"
     PFCHK="$(field "$MCHK" "1 if d.get('parse_failed') else 0")"; PFCHK="${PFCHK:-0}"
-    if [ "$PFCHK" = "1" ] || [ "$RC" = "124" ]; then
-      echo "SESSION_FAILED variant=$VARIANT rc=$RC parse_failed=$PFCHK — evidence row emitted above; failing the leg"
+    # Round-14 (P2): a session that ends rc!=0 WITHOUT a parsed free-limit
+    # (crash after the first event, truncation) is ALSO a failed leg — it
+    # previously emitted free_limit=0 rows and exited 0. An HONEST free-limit
+    # exit (parsed free_limited=1) is evidence, not a failure.
+    FLCHK="$(field "$MCHK" "1 if d.get('free_limited') else 0")"; FLCHK="${FLCHK:-0}"
+    if [ "$PFCHK" = "1" ] || [ "$RC" = "124" ] || { [ "$RC" -ne 0 ] && [ "$FLCHK" != "1" ]; }; then
+      echo "SESSION_FAILED variant=$VARIANT rc=$RC parse_failed=$PFCHK free_limited=$FLCHK — evidence row emitted above; failing the leg"
       exit 1
     fi
     # throughput evidence: how many UNIQUE specs got digested

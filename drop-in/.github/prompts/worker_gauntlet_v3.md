@@ -45,6 +45,12 @@ Delegation rules (hard):
   continue solo; note the sub-agent quota event in your handoff (it is
   telemetry, not a failure to hide).
 
+If the `scout` sub-agent itself hits `provider.free-limit`, do NOT stop
+delegating: switch to the `scout-fallback` sub-agent (config in
+`.opencode/agent/scout-fallback.md`, model `hy4-flash-free`) and continue.
+Both scouts are read-only. If BOTH scouts are dead, continue solo and
+record it in your telemetry note.
+
 ## Gauntlet loop
 
 1. **Recon & WIP recovery** — recover `wip/lane-<id>-*` branches referenced by

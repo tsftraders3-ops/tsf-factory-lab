@@ -27,6 +27,11 @@ The scout is READ-ONLY: every edit and every wiring decision is YOURS. If the
 scout hits `provider.free-limit`, continue solo and record the event in the
 handoff.
 
+If the `scout` sub-agent itself hits `provider.free-limit`, switch to the
+`scout-fallback` sub-agent (`.opencode/agent/scout-fallback.md`,
+`hy4-flash-free`) and keep delegating. If both scouts are dead, continue
+solo and note it.
+
 ## Loop
 
 1. Read `HANDOFF_LANE_INTEGRATION.md` ("Last Completed" / "Exact Next Task"),

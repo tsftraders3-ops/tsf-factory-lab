@@ -14,6 +14,13 @@
 set -uo pipefail
 INTEGRATION="${1:-native-kotlin-compose}"
 PRUNE_TTL_DAYS="${PRUNE_TTL_DAYS:-7}"
+# Round-14 (P3): an unset/zero/negative/non-numeric TTL made every branch
+# "stale" (dangerous with PRUNE_STALE_UNMERGED=1 — open P0s reference wip/*
+# branches as recovery paths) or silently never-stale.
+case "$PRUNE_TTL_DAYS" in ''|*[!0-9]*|0|00|000)
+  echo "usage: PRUNE_TTL_DAYS must be a positive integer (got '$PRUNE_TTL_DAYS')" >&2
+  exit 2 ;;
+esac
 
 rc=0
 WIP_LIST="$(git ls-remote origin 'refs/heads/wip/*')" || { echo "::error::ls-remote failed — aborting prune (fail-closed)" >&2; exit 2; }

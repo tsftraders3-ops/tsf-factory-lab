@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
  *
  * Screen-level wiring checks DO NOT belong here: they run on the JVM via the
  * Robolectric + Compose UI Semantics pattern (seconds, 0% emulator flake) —
- * see ScreenWiringSemanticsPatternTest.kt. This file stays tiny on purpose:
+ * see the migration guide's Compose-Semantics pattern (docs/AGENT1_MIGRATION_GUIDE.md). This file stays tiny on purpose:
  * every additional case here costs emulator minutes; every case here must be
  * something only a real device/emulator can prove.
  *

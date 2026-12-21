@@ -204,7 +204,13 @@ done
 # triggers — hygiene losing triggers (or a worker losing its whole schedule
 # block while keeping dispatch) previously passed lint green while the
 # nightly/scheduled factory silently stopped.
-REQUIRED="${REQUIRED_WORKFLOWS-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml .github/workflows/factory-hygiene.yml}"
+REQUIRED="${REQUIRED_WORKFLOWS:-.github/workflows/opencode-worker-v3.yml .github/workflows/opencode-orchestrator-v3.yml .github/workflows/factory-hygiene.yml}"
+# Round-14 (P2): a SET-BUT-EMPTY REQUIRED_WORKFLOWS (dash, not :-, form)
+# silently disabled the required-workflow gate entirely.
+if [ -z "$REQUIRED" ]; then
+  echo "LINT-FAIL: REQUIRED_WORKFLOWS resolved to an empty list — the required-workflow gate is disabled; refusing to pass"
+  exit 1
+fi
 for wf in $REQUIRED; do
   if [ ! -f "$wf" ]; then
     echo "LINT-FAIL: REQUIRED workflow missing: $wf"

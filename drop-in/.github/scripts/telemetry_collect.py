@@ -44,6 +44,25 @@ ALARMS = {
 }
 
 
+def _row_epoch(r: dict) -> float:
+    """Round-12 (P2): one canonical epoch per row — naive ISO strings are
+    read as UTC (timegm), mixed offsets/fractional forms are parsed by
+    fromisoformat. String-sorting `ts` ordered +02:00 rows AFTER later Z
+    rows and corrupted every trend/streak."""
+    import calendar, datetime
+    raw = r.get("ts", "")
+    try:
+        return calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError):
+        try:
+            dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return calendar.timegm(dt.timetuple())
+            return dt.timestamp()
+        except (ValueError, TypeError):
+            return 0.0
+
+
 def enrich(row: dict) -> dict:
     """Normalize the Gen-3.5 fields; derive per-100k efficiency at append time."""
     if "model" in row and not isinstance(row.get("model"), str):
@@ -58,6 +77,25 @@ def enrich(row: dict) -> dict:
     tokens = row.get("token_total")
     if delta is not None and tokens not in (None, 0):
         row["invariant_delta_per_100k_tokens"] = delta * 100000.0 / float(tokens)
+    else:
+        # Round-14 (P2): a sidecar-carried precomputed per-100k value with
+        # zero/missing tokens cannot be recomputed — POP it (a stored 999
+        # permanently evaded the model-qualification alarm).
+        row.pop("invariant_delta_per_100k_tokens", None)
+    # Round-14 (P3): ts sanity — unparseable or far-future timestamps are
+    # quarantined to a warning (epoch-0 rows vanish from every window;
+    # far-future rows poison every window and the newest-first streak).
+    raw_ts = row.get("ts")
+    if isinstance(raw_ts, str) and raw_ts:
+        import time as _t
+        try:
+            epoch = _row_epoch(row)
+            now = _t.time()
+            if epoch <= 0 or epoch > now + 86400 * 2:
+                print(f"::warning::quarantining row with out-of-range ts={raw_ts!r}")
+                row["ts_quarantined"] = True
+        except Exception:
+            row["ts_quarantined"] = True
     return row
 
 
@@ -145,24 +183,6 @@ def fold(dirpath: str, dedup: bool = True) -> int:
     return n
 
 
-def _row_epoch(r: dict) -> float:
-    """Round-12 (P2): one canonical epoch per row — naive ISO strings are
-    read as UTC (timegm), mixed offsets/fractional forms are parsed by
-    fromisoformat. String-sorting `ts` ordered +02:00 rows AFTER later Z
-    rows and corrupted every trend/streak."""
-    import calendar, datetime
-    raw = r.get("ts", "")
-    try:
-        return calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%SZ"))
-    except (ValueError, TypeError):
-        try:
-            dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                return calendar.timegm(dt.timetuple())
-            return dt.timestamp()
-        except (ValueError, TypeError):
-            return 0.0
-
 
 def _load_rows(days: int) -> list[dict]:
     if not LEDGER.exists():
@@ -174,9 +194,12 @@ def _load_rows(days: int) -> list[dict]:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
+        # Round-14 (P2): every loaded row passes enrich — legacy/stored
+        # derived fields are recomputed or popped (a stored per-100k=999 with
+        # zero tokens no longer reaches the model-qualification alarm).
         if not isinstance(row, dict):
             continue
-        rows.append(row)
+        rows.append(enrich(row))
     def _ts(r):
         return _row_epoch(r)
     return [r for r in rows if _ts(r) >= cutoff]

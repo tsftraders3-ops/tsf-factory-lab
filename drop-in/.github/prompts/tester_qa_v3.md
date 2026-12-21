@@ -52,3 +52,8 @@ you consume the most context; delegate aggressively:
 
 The scout is read-only like you; it never edits anything. If it returns
 `provider.free-limit`, continue solo and note the event (telemetry).
+
+If the `scout` sub-agent itself hits `provider.free-limit`, switch to the
+`scout-fallback` sub-agent (`.opencode/agent/scout-fallback.md`,
+`hy4-flash-free`) and keep delegating. If both scouts are dead, continue
+solo and note it.

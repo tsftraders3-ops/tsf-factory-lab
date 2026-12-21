@@ -63,7 +63,7 @@ FRAGMENTS = ("Demo", "Stub", "Fake", "Scaffold", "Mock", "Dummy",
 #     (single lowercase segments are never flagged by the scanner anyway)
 #     and the real tree's *_INPUT_PLACEHOLDER hint-copy constants
 #     (UI strings, not stub code) via INPUT_PLACEHOLDER_EXEMPT below.
-IDENTIFIER_EXEMPT = {"Scaffold", "scaffold"}
+IDENTIFIER_EXEMPT = {"Scaffold", "scaffold", "ScaffoldState"}  # round-14: Material3 own types
 # Round-9 calibration against the REAL tree: the ai feature's hint-copy
 # constants are `INPUT_PLACEHOLDER` (bare) and `*_INPUT_PLACEHOLDER`
 # (prefixed) all-caps constants — UI strings, not stub code. All-caps
@@ -392,6 +392,14 @@ def load_contract(path: Path = CONTRACT_PATH) -> dict:
     # entry ("native/feature/core/src/test") also allow-listed a sibling
     # testdata/ tree via raw startswith. Component-boundary matching only.
     bad = [x for x in ap if "/" in x and not x.endswith("/")]
+    # Round-14 (P3): single-component entries ("native") raw-prefix-match the
+    # WHOLE tree — entries need at least two components + trailing slash
+    # (directories) or be exact file paths.
+    single = [x for x in ap if "/" not in x]
+    if single:
+        raise ValueError(
+            f"allow_paths entries must be multi-component directory paths with a trailing '/': {single} "
+            f"(a single component raw-prefix allow-lists an entire tree)")
     if bad:
         raise ValueError(
             f"allow_paths directory entries must end with '/': {bad} "
@@ -758,7 +766,10 @@ def check_manifest_services(manifest_path: Path, contract: dict) -> list[str]:
     namespace = (root.get("package") or contract.get("manifest_namespace") or "").strip()
 
     declared = set()
-    for el in root.iter():
+    # Round-14 (P3): only the manifest's OWN <application> (a DIRECT child of
+    # root) registers services — a nested fake <application> under another
+    # element previously counted.
+    for el in list(root):
         if _local(el.tag) != "application":
             continue
         for child in el:
@@ -889,6 +900,13 @@ def check_ownership(roots: list[Path], allowed_prefixes: list[str],
             missing.append(
                 f"DYNAMIC_INCLUDE_BUILD:{settings} — composite build changes the "
                 f"effective module graph; ownership must be re-audited manually")
+        # Round-14 (P2): apply(from=...) can include() unowned modules from
+        # another Gradle file — fail closed like the other dynamic forms.
+        if re.search(r"\bapply\s*\(\s*(from\s*=|['\"])", text) or re.search(r"^\s*apply\s*\(", text, re.M):
+            missing.append(
+                f"DYNAMIC_APPLY:{settings} — apply(from=...) can create modules "
+                f"from another file; module structure must be static for the "
+                f"ownership gate to be sound")
         if re.search(r"\.projectDir\s*=", text):
             missing.append(
                 f"PROJECTDIR_REMAP:{settings} — projectDir remapping moves modules "

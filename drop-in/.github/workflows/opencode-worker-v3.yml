@@ -301,7 +301,11 @@ jobs:
           else
             git apply --check /tmp/session-in/session-patch.patch
             git apply /tmp/session-in/session-patch.patch
-            git add -A
+            # Round-14 (P1): force-stage — the session can `git add -f` an
+            # IGNORED root yaml.py; a plain `git add -A` re-respects the
+            # patch's .gitignore and the rider diff (the ONLY thing the
+            # shadow checks scan) never sees the recreated file.
+            git add -f -A
           fi
           echo "patched tree ready for the tokenless gate"
 
@@ -316,12 +320,15 @@ jobs:
           # auto-imported by the interpreter itself.
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
+          # FileFinder prefers them over source modules; the --binary patch
+          # format can carry them.
+          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
           SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected"
             printf '%s\n%s\n%s\n%s\n' "$RIDERS" "$SHADOW_ROOT" "$SHADOW_PKG" "$SHADOW_AUTO"
             exit 1
@@ -395,7 +402,11 @@ jobs:
           else
             git apply --check /tmp/session-in/session-patch.patch
             git apply /tmp/session-in/session-patch.patch
-            git add -A
+            # Round-14 (P1): force-stage — the session can `git add -f` an
+            # IGNORED root yaml.py; a plain `git add -A` re-respects the
+            # patch's .gitignore and the rider diff (the ONLY thing the
+            # shadow checks scan) never sees the recreated file.
+            git add -f -A
           fi
           echo "patched tree ready for the tokened publish"
 
@@ -404,12 +415,15 @@ jobs:
           set -euo pipefail
           RIDERS="$(git diff --cached --name-status "${BASE_SHA:?}" -- .github .opencode)"
           SHADOW_ROOT="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.py' ':(glob)!.github/**' ':(glob)!native/**' ':(glob)!src/**' ':(glob)!tests/**' ':(glob)!bench/**' | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}')"
-          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
+          # Round-14 (P3): top-level *.so/*.pyd binary extension modules —
+          # FileFinder prefers them over source modules; the --binary patch
+          # format can carry them.
+          SHADOW_BIN="$(git diff --cached --name-status "${BASE_SHA:?}" -- '*.so' '*.pyd' 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i !~ /\//) print $1, $i}' || true)          # Round-12 (P2): package-FORM shadow modules — a root yaml/__init__.py
           # or sitecustomize/ directory shadows imports exactly like the
           # single-file forms (for any later non-isolated python invocation).
           SHADOW_PKG="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E '(^|\s)([^/ ]+/__init__\.py)($|\s)' || true)"
           SHADOW_AUTO="$(git diff --cached --name-status "${BASE_SHA:?}" | grep -E 'sitecustomize(\.py|/)|usercustomize(\.py|/)' || true)"
-          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ]; then
+          if [ -n "$RIDERS" ] || [ -n "$SHADOW_ROOT" ] || [ -n "$SHADOW_PKG" ] || [ -n "$SHADOW_AUTO" ] || [ -n "$SHADOW_BIN" ]; then
             echo "::error::session work carries trusted-surface/shadow-module changes — rejected at publish"
             exit 1
           fi

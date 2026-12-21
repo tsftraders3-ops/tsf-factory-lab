@@ -29,7 +29,7 @@ LOCAL_PREFIX="refs/factory-lease-local"
 TTL_MINUTES="${CLAIM_TTL_MINUTES:-220}"
 # Round-12 (P3): a non-numeric TTL made the age comparison silently false —
 # every lease held forever, sweeps never reclaiming anything.
-case "$TTL_MINUTES" in ''|*[!0-9]*|0)
+case "$TTL_MINUTES" in ''|*[!0-9]*|0|00|000)
   echo "usage: CLAIM_TTL_MINUTES must be a positive integer (got '$TTL_MINUTES')" >&2
   exit 2 ;;
 esac
@@ -95,12 +95,12 @@ lease_owner_run_id() { # lease_owner_run_id <sha> -> run id from the ANCHORED le
   # use the non-numeric id 'local', so the id pattern is alnum/_/-/.
   git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="by" && $(i+1)=="run" && $(i+2) ~ /^[A-Za-z0-9._-]+$/ && $(i+3)=="attempt"){print $(i+2); exit}}'
 }
-lease_nonce() { # lease_nonce <sha> -> the per-claim nonce from the lease message
+lease_nonce() { # lease_nonce <sha> -> the per-claim nonce HASH from the lease message
   local sha="$1"
-  # Round-11 (P3): anchored to a UUID-shaped token — a task literally named
-  # 'nonce' made the old first-'nonce'-token scan return 'by' (derivable
-  # from the task name alone, defeating release authorization).
-  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="nonce" && $(i+1) ~ /^[0-9a-fA-F][0-9a-fA-F-]{7,}$/){print $(i+1); exit}}'
+  # Round-14 (P3): the lease stores sha256(nonce) — the RAW nonce is only in
+  # the claim's stdout (captured by the rightful caller); any repo reader
+  # who fetches the lease sees only the hash.
+  git show -s --format=%B "$sha" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="nonce-hash" && $(i+1) ~ /^[0-9a-f]{64}$/){print $(i+1); exit}}'
 }
 
 is_full_sha() { # is_full_sha <s> -> 0 iff a 40-hex full SHA (guards bogus rev-parse output)
@@ -127,8 +127,13 @@ do_claim() {
       return 1
     fi
     local age sha owner
-    age="$(lease_age_minutes "$task")"
+    # Round-14 (P2): single-read — the SHA is captured ONCE and the age is
+    # derived from THAT SHA (two separate mirror reads could pair a stale
+    # age with a fresh lease's SHA under concurrent local claimants, then
+    # expected-value-delete the fresh live lease).
     sha="$(lease_sha "$task")"
+    age="UNKNOWN"
+    if is_full_sha "$sha"; then age="$(age_of_sha "$sha")"; fi
     if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
       echo "CLAIM_LOST factory/leases/$task (age/SHA unreadable — fail-closed, not stealing)"
       return 1
@@ -172,11 +177,15 @@ do_claim() {
   # bare `git commit-tree` dies with 'empty ident name' and the claim
   # returns 2 before any session starts. The lease commit's identity is
   # therefore explicit env, scoped to THIS invocation only.
+  NONCE="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+  # Round-14 (P3): the lease message stores sha256(NONCE) — the RAW nonce
+  # exists only in this process's stdout (the rightful caller captures it);
+  # repo readers who fetch the lease see only the hash.
   lease_commit="$(GIT_AUTHOR_NAME=tsf-factory-lease \
     GIT_AUTHOR_EMAIL=tsf-factory-lease@users.noreply.github.com \
     GIT_COMMITTER_NAME=tsf-factory-lease \
     GIT_COMMITTER_EMAIL=tsf-factory-lease@users.noreply.github.com \
-    git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce $(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) at $(date -u +%FT%TZ)")"
+    git commit-tree "$empty_tree" -m "lease $task by run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-0} nonce-hash $(printf '%s' "$NONCE" | sha256sum | cut -d' ' -f1) at $(date -u +%FT%TZ)")"
   # validate the commit before pushing: an empty/failed lease_commit would
   # turn the refspec into an empty-source DELETE.
   if ! is_full_sha "$lease_commit"; then
@@ -189,7 +198,7 @@ do_claim() {
   if git push origin --force-with-lease="$(lease_ref "$task"):" "$lease_commit:$(lease_ref "$task")" >/dev/null 2>&1; then
     # Round-10 (P1): surface the per-claim nonce so a LOCAL caller can later
     # authorize its own release (LEASE_NONCE); CI callers use the run-id path.
-    echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local} nonce $(lease_nonce "$lease_commit"))"
+    echo "CLAIMED factory/leases/$task (run ${GITHUB_RUN_ID:-local} nonce ${NONCE})"
     return 0
   fi
   echo "CLAIM_LOST factory/leases/$task (concurrent winner)"
@@ -215,8 +224,9 @@ do_release() {
     echo "REFUSED factory/leases/$task release: lease fetch failed — state unknown (fail-closed)" >&2
     return 1
   fi
-  local sha owner
+  local sha owner age
   sha="$(lease_sha "$task")"
+  if is_full_sha "$sha"; then age="$(age_of_sha "$sha")" || age="UNKNOWN"; fi
   if is_full_sha "$sha"; then
     if [ "${FORCE_RELEASE:-0}" != "1" ]; then
       owner="$(lease_owner_run_id "$sha")"
@@ -237,17 +247,23 @@ do_release() {
         # winner's — collapsing the CAS mutex. Local release now REQUIRES
         # the per-claim NONCE captured at claim time (LEASE_NONCE env); the
         # owner=='local' equality shortcut is GONE. Break glass: FORCE_RELEASE=1.
-        local nonce
-        nonce="$(lease_nonce "$sha")"
-        if [ -z "${LEASE_NONCE:-}" ] || [ -z "$nonce" ] || [ "$nonce" != "${LEASE_NONCE:-}" ]; then
-          echo "REFUSED factory/leases/$task release: local caller must present the claim's LEASE_NONCE (got '${LEASE_NONCE:-none}', lease holds a different/unknown nonce) — set FORCE_RELEASE=1 to break glass" >&2
+        local nonce_hash
+        nonce_hash="$(lease_nonce "$sha")"
+        local presented_hash
+        presented_hash="$(printf '%s' "${LEASE_NONCE:-}" | sha256sum | cut -d' ' -f1)"
+        if [ -z "${LEASE_NONCE:-}" ] || [ -z "$nonce_hash" ] || [ "$nonce_hash" != "$presented_hash" ]; then
+          echo "REFUSED factory/leases/$task release: local caller must present the claim's LEASE_NONCE (hash mismatch/absent) — set FORCE_RELEASE=1 to break glass" >&2
           return 1
         fi
         echo "::notice::local release authorized by per-claim nonce match"
       fi
     fi
     if expected_value_delete "$(lease_ref "$task")" "$sha"; then
-      echo "RELEASED factory/leases/$task (ownership verified)"
+      if [ "${FORCE_RELEASE:-0}" = "1" ]; then
+        echo "RELEASED factory/leases/$task (FORCE_RELEASE, unverified — break-glass)"
+      else
+        echo "RELEASED factory/leases/$task (ownership verified)"
+      fi
     else
       # Blind-Critic round-5: ONLY ls-remote rc 2 (= ref not found) proves
       # "gone"; a transport error (rc 128 etc.) is a FAILURE, not success.
@@ -289,9 +305,24 @@ do_sweep() {
   for row in $(printf '%s\n' "$LSOUT" | awk '{print $2}'); do
     ref="$row"
     task="${ref#$LEASE_PREFIX/}"
-    fetch_lease "$task" || { unreadable=$((unreadable+1)); continue; }  # fail-closed: skip
-    age="$(lease_age_minutes "$task")"
+    # Round-14 (P2): a FETCH failure gets the same treatment as the
+    # age-unreadable path — re-probe ls-remote; still-present = counted
+    # failure (a green "sweep complete" behind a locked local mirror is a
+    # lie). sha/age single-read below.
+    if ! fetch_lease "$task"; then
+      git ls-remote --exit-code origin "$(lease_ref "$task")" >/dev/null 2>&1
+      FRC=$?
+      if [ "$FRC" -eq 2 ]; then
+        : # gone between listing and fetch — benign
+      else
+        echo "::warning::sweep: lease $task fetch FAILED and still present (ls-remote rc=$FRC) — counted as a failure" >&2
+        failed=$((failed+1))
+      fi
+      unreadable=$((unreadable+1)); continue
+    fi
     sha="$(lease_sha "$task")"
+    age="UNKNOWN"
+    if is_full_sha "$sha"; then age="$(age_of_sha "$sha")"; fi
     if [ "$age" = "UNKNOWN" ] || ! is_full_sha "$sha"; then
       # Round-12 (P3): an unreadable lease FAILS the sweep unless it is
       # genuinely gone — re-probe with ls-remote so a persistent read failure
